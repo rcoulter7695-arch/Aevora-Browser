@@ -8,7 +8,7 @@ from Cryptodome.Signature import pkcs1_15
 from PyQt6.QtCore import QObject, pyqtSignal, QStandardPaths
 from PyQt6.QtWidgets import QMessageBox
 CHANNEL=Path(__file__).with_name('channel.txt').read_text().split()
-BUILD=32
+BUILD=33
 import json, urllib.error
 def newer(data):
     if len(data)>262144:raise ValueError()

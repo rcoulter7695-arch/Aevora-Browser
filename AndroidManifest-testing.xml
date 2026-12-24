@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.aevora.rc14test" android:versionCode="33" android:versionName="1.0.0-rc14-testing">
+<uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.CAMERA"/>
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+<uses-feature android:name="android.hardware.camera" android:required="false"/>
+<application android:icon="@drawable/aegis" android:label="Aevora RC14 Testing" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
+<activity android:name="org.aegis.preview.Scan" android:theme="@android:style/Theme.Material.NoActionBar" android:screenOrientation="portrait" android:exported="false"/>
+<activity android:excludeFromRecents="false" android:launchMode="singleTask" android:name="org.aegis.preview.Main" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+<intent-filter>
+<action android:name="android.intent.action.VIEW"/>
+<category android:name="android.intent.category.DEFAULT"/>
+<category android:name="android.intent.category.BROWSABLE"/>
+<data android:scheme="https"/><data android:scheme="http"/>
+</intent-filter>
+</activity><activity android:name="org.aegis.preview.Trusted" android:process=":trusted" android:exported="false" android:excludeFromRecents="true" android:noHistory="true"/></application></manifest>

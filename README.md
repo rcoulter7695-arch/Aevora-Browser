@@ -2,7 +2,7 @@
 <h1 align="center">Aevora Browser</h1>
 <p align="center"><strong>A New Era of Privacy</strong><br>Private sessions, a compact toolbar and protection you can adjust for each site.</p>
 
-**RC13 for Windows, Linux and Android.** Android installs separately from RC11 and RC12 Test. Keep your old app. [Trusted sites and sign-in guide](RC13.md)
+**RC14 is in development and not published.** RC13 is the current fallback for Windows, Linux and Android. [RC14 development guide](RC14.md) · [Progress log](RC14-PROGRESS.md) · [Test report](RC14-TEST-REPORT.md) · [RC13 trusted sites guide](RC13.md)
 
 <p align="center"><strong>Public preview · 1.0.0 RC13</strong></p>
 <p align="center">
@@ -25,6 +25,10 @@ Private sessions keep browsing data temporary. Bookmarks, settings, saved passwo
 Pin everyday bookmarks, rearrange shortcuts and keep the rest in the bookmark manager. On desktop, Aevora handles magnet links and torrent files without a separate torrent client. Regular downloads show progress in the desktop toolbar. Torrent transfers open their own window.
 
 <img src="docs/quick.png" width="540" alt="Aevora desktop Quick access editor with example bookmarks">
+
+## RC14 development
+
+RC14 adds an essential Google sign-in cookie exception on desktop, keeps Google Identity popups working after async sign-in steps, and enables UPnP, NAT-PMP, local peer discovery and IPv6 for torrents. Torrent rows now show upload speed, seeds, peers, share ratio and health. RC14 packages have not been built or tested yet.
 
 ## RC13 testing
 

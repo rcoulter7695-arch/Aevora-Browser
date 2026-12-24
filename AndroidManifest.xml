@@ -1,7 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.aevora.browser" android:versionCode="32" android:versionName="1.0.0-rc13">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.aevora.browser" android:versionCode="33" android:versionName="1.0.0-rc14">
 <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.CAMERA"/>
+<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
 <uses-feature android:name="android.hardware.camera" android:required="false"/>
 <application android:icon="@drawable/aegis" android:label="Aevora" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
 <activity android:name="org.aegis.preview.Scan" android:theme="@android:style/Theme.Material.NoActionBar" android:screenOrientation="portrait" android:exported="false"/>

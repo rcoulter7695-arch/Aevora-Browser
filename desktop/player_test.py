@@ -22,6 +22,10 @@ with patch.object(YoutubeDL,'extract_info',return_value={'url':'https://x.google
     assert player.extract(url)[1]=='Check'
     mock.assert_called_once_with(url,download=False)
 print('Canonical links, extraction interface, stream validation, player arguments passed',flush=True)
+import shutil
+if not shutil.which('ffmpeg'):
+    print('SKIP: local video playback test needs ffmpeg (not installed on this host)')
+    raise SystemExit(0)
 app=QApplication([])
 w=QWidget()
 with tempfile.TemporaryDirectory() as temp:

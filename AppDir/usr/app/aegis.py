@@ -18,9 +18,30 @@ from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import (QDialog,QInputDialog,QListWidget,QListWidgetItem,QFormLayout,
  QVBoxLayout,QHBoxLayout,QCheckBox,QSpinBox,QDialogButtonBox,QMessageBox)
 HOME='https://duckduckgo.com/'
+# Protection presets change network, script and fingerprint settings only.
+# Cookie rules and saved-site permissions stay under the user's control.
+PROTECTION_PRESETS={
+    'Balanced':{'ads':True,'ytfilter':True,'clean':True,'rtc':True,'noGL':False,
+                'js':True,'images':True,'loginPrompts':True,'suggest':True,
+                'refreshFilters':True,'aiCompat':False,'ytlogin':False},
+    'Strict':{'ads':True,'ytfilter':True,'clean':True,'rtc':True,'noGL':True,
+              'js':True,'images':True,'loginPrompts':True,'suggest':False,
+              'refreshFilters':True,'aiCompat':False,'ytlogin':False},
+    'Maximum':{'ads':True,'ytfilter':True,'clean':True,'rtc':True,'noGL':True,
+               'js':False,'images':True,'loginPrompts':False,'suggest':False,
+               'refreshFilters':True,'aiCompat':False,'ytlogin':False},
+}
 def valid(raw):
     u=QUrl(raw,QUrl.ParsingMode.StrictMode)
     return u.isValid() and u.scheme()=='https' and bool(u.host()) and not u.userInfo()
+
+def home_url(prefs):
+    raw=prefs.value('home','')
+    if isinstance(raw,str):
+        raw=raw.strip()
+        if raw and valid(raw):
+            return raw
+    return HOME
 
 def destination(raw):
     s = raw.strip()
@@ -50,6 +71,26 @@ def cookie_allowed(req,compat):
             return 'login'
         return None
     return (site(req.firstPartyUrl),site(req.origin)) in (('video','login'),('login','video'),('video','video'))
+
+def auth_cookie(req):
+    """Allow essential Google sign-in cookies as third-party. Never analytics.
+
+    Both sides must be plain HTTPS on port 443. The first party must be a
+    real HTTPS site; insecure pages do not get the exception."""
+    if not req.thirdParty:
+        return True
+    first=req.firstPartyUrl
+    if first.scheme()!='https' or first.port(443)!=443 or first.userInfo() or not first.host():
+        return False
+    url=req.origin
+    if url.scheme()!='https' or url.port(443)!=443 or url.userInfo() or not url.host():
+        return False
+    if url.host()=='accounts.google.com':
+        path=url.path()
+        if path.startswith('/gsi/log'):
+            return False
+        return path.startswith(('/gsi/','/o/oauth2/','/signin/','/v3/signin/'))
+    return url.host()=='accounts.youtube.com'
 
 _AI_SITES={
     'chatgpt.com':{'chatgpt.com','www.chatgpt.com','auth.openai.com','auth0.openai.com','auth.chatgpt.com','cdn.oaistatic.com','api.oaistatsig.com','ws.chatgpt.com'},
@@ -320,6 +361,14 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.restore_maximized=True
         QShortcut(QKeySequence('F11'),self).activated.connect(self.toggle_fullscreen)
         self.prefs=QSettings('Aegis','Browser')
+        # Old RC13 and early RC14 profiles can keep startup=false from an
+        # earlier settings save. Load the saved homepage once for those
+        # profiles, then honor later user changes.
+        if not self.prefs.value('startupHomeRC14',False,type=bool):
+            if self.prefs.value('windowControls078',False,type=bool) and self.prefs.contains('startup'):
+                self.prefs.setValue('startup',True)
+            self.prefs.setValue('startupHomeRC14',True)
+            self.prefs.sync()
         if not self.prefs.value('windowControls078',False,type=bool):
             if self.prefs.value('startupWindow')!='Windowed':
                 self.prefs.setValue('startupWindow','Maximized')
@@ -442,8 +491,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.extras(bar)
         self.navigation_init()
         self.apply_settings()
-        self.new(external is None and self.prefs.value('startup',True,type=bool))
-        if external is not None:self.view().setUrl(external)
+        self.open_startup(external)
         self.auto_import()
         from PyQt6.QtCore import QTimer
         self.session=None
@@ -459,7 +507,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
     finishedSync=pyqtSignal(object)
     def snapshot(self):
         data={'link:'+url:title for url,title in self.saved().items()}
-        data['home']=self.prefs.value('home',HOME)
+        data['home']=home_url(self.prefs)
         data['zoom']=str(self.prefs.value('zoom',100,type=int))
         for k in ('startup','newtab','ads','js','images'):
             data[k]=str(self.prefs.value(k,True,type=bool)).lower()
@@ -627,6 +675,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
                 return
             for k,v in [('privacy',mode.currentText()),('rule',rule.currentIndex()),('remember',remember.isChecked()),('cookieSites',','.join(hosts))]:
                 self.prefs.setValue(k,v)
+            if not remember.isChecked():self.prefs.remove('sessionTabs')
             self.prefs.sync()
             self.apply_settings()
             if remember.isChecked()==self.profile.isOffTheRecord():
@@ -637,7 +686,23 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         d.exec()
 
     def home(self):
-        self.view().setUrl(QUrl(self.prefs.value('home',HOME)))
+        url=home_url(self.prefs)
+        v=self.view()
+        if v is not None:v.setUrl(QUrl(url))
+    def open_startup(self,external):
+        if external is not None:
+            self.new(False,url=external)
+            return
+        # Private sessions and private tabs never restore saved session data.
+        if self.prefs.value('restoreSession',False,type=bool) and self.keep_sites:
+            try:saved=json.loads(self.prefs.value('sessionTabs','[]'))
+            except (TypeError,ValueError):saved=[]
+            urls=[u for u in saved if isinstance(u,str) and valid(u)][:20] if isinstance(saved,list) else []
+            if urls:
+                for u in urls:self.new(False,url=u)
+                self.tabs.setCurrentIndex(0)
+                return
+        self.new(self.prefs.value('startup',True,type=bool))
     def saved(self):
         return json.loads(self.prefs.value('marks','{}'))
     def star(self):
@@ -755,7 +820,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         logo=QLabel()
         logo.setPixmap(self.windowIcon().pixmap(80,80))
         layout.addWidget(logo,0,Qt.AlignmentFlag.AlignCenter)
-        for text,size,color in [('Aevora Browser',26,'#ffffff'),('A New Era of Privacy',15,'#67e2c5'),('1.0.0 RC13',13,'#67e2c5'),
+        for text,size,color in [('Aevora Browser',26,'#ffffff'),('A New Era of Privacy',15,'#67e2c5'),('1.0.0 RC14',13,'#67e2c5'),
                                 ('Created by Randall Coulter',18,'#ffffff'),('© 2026 Randall Coulter',14,'#b8cdd5')]:
             line=QLabel(text)
             line.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -828,6 +893,41 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.login_timer.start(1200)
         self.probe_login=probe
 
+    def backup_dialog(self,export):
+        from PyQt6.QtWidgets import QInputDialog,QFileDialog
+        from PyQt6.QtCore import QUrl
+        import backup
+        if export:
+            password,ok=QInputDialog.getText(self,'Encrypted backup','Choose a passphrase for the backup (at least 12 characters). There is no recovery.',QLineEdit.EchoMode.Password)
+            if not ok:return
+            if len(password)<12:
+                QMessageBox.warning(self,'Encrypted backup','Use at least 12 characters.')
+                return
+            name,_=QFileDialog.getSaveFileName(self,'Save encrypted backup','aevora-backup.aeb','Aevora backup (*.aeb)')
+            if not name:return
+            if not name.lower().endswith('.aeb'):name+='.aeb'
+            try:
+                raw=backup.encrypt_backup(backup.export_data(self.prefs),password)
+                Path(name).write_bytes(raw)
+            except (OSError,ValueError) as exc:
+                QMessageBox.warning(self,'Encrypted backup','Could not save the backup: '+str(exc)[:160])
+                return
+            count=len(backup.export_data(self.prefs)['bookmarks'])
+            QMessageBox.information(self,'Encrypted backup','Saved '+str(count)+' bookmarks and settings to:\n'+name+'\n\nKeep the passphrase safe. It cannot be recovered.')
+        else:
+            name=QFileDialog.getOpenFileName(self,'Open encrypted backup','','Aevora backup (*.aeb)')[0]
+            if not name:return
+            password,ok=QInputDialog.getText(self,'Restore backup','Enter the backup passphrase.',QLineEdit.EchoMode.Password)
+            if not ok:return
+            try:
+                data=backup.decrypt_backup(Path(name).read_bytes(),password)
+                marks,keys=backup.restore(self.prefs,data)
+            except Exception:
+                QMessageBox.warning(self,'Restore backup','Could not restore: wrong passphrase or damaged file.')
+                return
+            self.apply_settings()
+            QMessageBox.information(self,'Restore backup','Restored '+str(marks)+' new bookmarks and '+str(keys)+' settings. Existing bookmarks were kept.')
+
     def passwords(self):
         from passwords import manage
         manage(self)
@@ -869,8 +969,11 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         shortcut=share/'applications/aegis.desktop'
         if shortcut.is_file() and not shortcut.is_symlink():
             try:
-                cmd=next(line[5:] for line in shortcut.read_text().splitlines() if line.startswith('Exec='))
-                if Path(shlex.split(cmd)[0])==target:
+                cmd=next(line[5:] for line in shortcut.read_text().splitlines() if line.startswith('Exec=')).strip()
+                # Parse the executable path without POSIX shell rules so a
+                # Windows-style path with backslashes is not mangled on any host.
+                exe=cmd[1:].split('"',1)[0] if cmd.startswith('"') else cmd.split(' ',1)[0]
+                if Path(exe)==target:
                     paths.append(shortcut)
                     icon=share/'icons/aegis-browser.png'
                     if icon.is_file() and not icon.is_symlink() and icon.read_bytes()==Path(__file__).with_name('aegis.png').read_bytes():paths.append(icon)
@@ -931,7 +1034,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             anchors.append(l);rail.addItem(text);form.addRow(l)
         rail.currentRowChanged.connect(lambda i:scroll.verticalScrollBar().setValue(anchors[i].y()) if i>=0 else None)
         section('Sync')
-        home=QLineEdit(self.prefs.value('home',HOME))
+        home=QLineEdit(home_url(self.prefs))
         pair=QPushButton('Local sync • Pair devices')
         pair.clicked.connect(lambda:(d.reject(),self.pair_dialog()))
         form.addRow(pair)
@@ -967,24 +1070,43 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             boxes[key]=QCheckBox(title)
             boxes[key].setChecked(self.prefs.value(key,True,type=bool))
             form.addRow('',boxes[key])
+        js_warning=QLabel('JavaScript is off. Many websites will stop working correctly: sign-in, search, video, maps and forms may fail or show a blank page. Turn "Allow JavaScript" back on for normal browsing.')
+        js_warning.setWordWrap(True)
+        js_warning.setStyleSheet('color:#e6a439;font:bold 13px sans-serif')
+        js_warning.setVisible(not boxes['js'].isChecked())
+        boxes['js'].toggled.connect(lambda on:js_warning.setVisible(not on))
+        form.addRow('',js_warning)
         section('Tabs & toolbar')
         def option(key,title,default):
             b=QCheckBox(title);b.setChecked(self.prefs.value(key,default,type=bool))
             boxes[key]=b;form.addRow('',b)
+        option('restoreSession','Restore previous saved-session tabs at startup instead of the homepage (private tabs are never saved)',False)
         option('suggest','Address suggestions from bookmarks only',True)
         option('sleepTabs','Freeze eligible background tabs after 15 minutes',True)
+        option('memSaver','Discard inactive background tabs after 30 minutes to save memory (reloads when selected)',True)
         for label in ('Home','Video','Downloads'):option('show'+label,'Show '+label,True)
         section('Privacy')
         exceptions=QPushButton('Manage saved Shield rules…')
         exceptions.clicked.connect(self.exceptions_dialog)
         form.addRow('',exceptions)
+        option('consentHide','Hide common cookie consent banners (cosmetic only; does not change consent or cookies)',True)
         option('clean','Remove tracking tags from typed and pasted URLs',True)
         option('rtc','Restrict WebRTC to public interfaces',True)
         option('noGL','Disable WebGL to reduce fingerprinting',False)
-        option('refreshFilters','Refresh EasyList and EasyPrivacy weekly on launch',False)
+        option('refreshFilters','Refresh EasyList and EasyPrivacy weekly on launch',True)
         update=QPushButton('Update ad filters now')
         update.clicked.connect(lambda:(d.reject(),self.refresh_filters()))
         form.addRow('',update)
+        backup_row=QHBoxLayout()
+        b_export=QPushButton('Back up settings and bookmarks…')
+        b_export.setAutoDefault(False)
+        b_export.clicked.connect(lambda:(d.reject(),self.backup_dialog(True)))
+        b_restore=QPushButton('Restore backup…')
+        b_restore.setAutoDefault(False)
+        b_restore.clicked.connect(lambda:(d.reject(),self.backup_dialog(False)))
+        backup_row.addWidget(b_export);backup_row.addWidget(b_restore)
+        form.addRow(backup_row)
+        form.addRow(QLabel('Backups are encrypted with your passphrase. They include bookmarks and\nprivacy settings only. Passwords, cookies and sync keys stay out.'))
         logins=QPushButton('Passwords…   Ctrl+Shift+L')
         logins.clicked.connect(lambda:(d.reject(),self.passwords()))
         form.addRow('',logins)
@@ -1002,6 +1124,19 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         boxes['ytlogin'].setChecked(self.prefs.value('ytlogin',False,type=bool))
         form.addRow('',boxes['ytlogin'])
         form.addRow(QLabel('Allows cookie access between YouTube and Google Accounts.\nYouTube ad filtering is controlled separately.'))
+        protection=StartupBox()
+        protection.setObjectName('protection')
+        protection.addItems(['Custom']+list(PROTECTION_PRESETS))
+        saved_protection=self.prefs.value('protection','Custom')
+        protection.setCurrentText(saved_protection if saved_protection in ['Custom']+list(PROTECTION_PRESETS) else 'Custom')
+        form.addRow('Protection level',protection)
+        form.addRow(QLabel('Balanced: ads, YouTube filter, weekly filter refresh, tracking cleanup and WebRTC limits.\nStrict: adds WebGL off and no address suggestions.\nMaximum: adds JavaScript off and hides login prompts. Many sites will not work with JavaScript off.'))
+        def choose_protection(name):
+            values=PROTECTION_PRESETS.get(name)
+            if values:
+                for key,value in values.items():
+                    if key in boxes:boxes[key].setChecked(value)
+        protection.currentTextChanged.connect(choose_protection)
         form.addRow(QLabel('Sync is optional. Local copies remain after sign-out.\nReload open pages for content changes.'))
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
         section('Browser')
@@ -1063,6 +1198,12 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             self.prefs.setValue('startupWindow',startup_window.currentText())
             self.prefs.setValue('zoom',zoom.value())
             for k,b in boxes.items():self.prefs.setValue(k,b.isChecked())
+            if not boxes['restoreSession'].isChecked() or not self.prefs.value('remember',False,type=bool):self.prefs.remove('sessionTabs')
+            chosen=protection.currentText()
+            if chosen in PROTECTION_PRESETS and all(boxes[k].isChecked()==v for k,v in PROTECTION_PRESETS[chosen].items()):
+                self.prefs.setValue('protection',chosen)
+            else:
+                self.prefs.setValue('protection','Custom')
             self.prefs.sync()
             self.apply_settings()
             d.accept()
@@ -1086,7 +1227,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             host=req.firstPartyUrl.host() if req.firstPartyUrl.scheme()=='https' and req.firstPartyUrl.port(443)==443 else ''
             if rule==2 or host in denied:return False
             if host in allowed:return True
-            if rule==1 or cookie_allowed(req,compat):return True
+            if rule==1 or cookie_allowed(req,compat) or auth_cookie(req):return True
             if ai and google_identity(req.firstPartyUrl) and google_identity(req.origin):return True
             if ai and ai_site(req.firstPartyUrl) and google_identity(req.origin):
                 return True
@@ -1117,6 +1258,17 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             scripts.insert(script)
             self.video_script=script
         elif hasattr(self,'video_script'):del self.video_script
+        if hasattr(self,'consent_script'):scripts.remove(self.consent_script)
+        if self.prefs.value('consentHide',True,type=bool):
+            script=QWebEngineScript()
+            script.setName('Aevora consent banner filter')
+            script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            script.setRunsOnSubFrames(False)
+            script.setSourceCode(Path(__file__).with_name('consent.js').read_text(encoding='utf8'))
+            scripts.insert(script)
+            self.consent_script=script
+        elif hasattr(self,'consent_script'):del self.consent_script
         attr=QWebEngineSettings.WebAttribute
         for key,flag in [('js',attr.JavascriptEnabled),('images',attr.AutoLoadImages)]:
             self.profile.settings().setAttribute(flag,self.prefs.value(key,True,type=bool))
@@ -1189,6 +1341,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             profile.settings().setAttribute(flag,self.profile.settings().testAttribute(flag))
         profile.scripts().clear()
         if hasattr(self,'video_script'):profile.scripts().insert(self.video_script)
+        if hasattr(self,'consent_script'):profile.scripts().insert(self.consent_script)
 
     def open_trusted(self):
         import hashlib
@@ -1232,7 +1385,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         tab=self.new(False,self.remembered[sites])
         tab.setUrl(QUrl('https://'+host+'/'))
 
-    def new(self,load=None,profile=None):
+    def new(self,load=None,profile=None,url=None):
         v=QWebEngineView()
         import time
         v.used=time.monotonic()
@@ -1269,7 +1422,8 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.tabs.setCurrentIndex(self.tabs.addTab(v,'★ Saved site' if profile is not None else 'New tab' if self.keep_sites else 'Private tab'))
         v.setZoomFactor(self.zoom)
         if load is None:load=self.prefs.value('newtab',True,type=bool)
-        if load:self.home()
+        if url is not None:v.setUrl(QUrl(url))
+        elif load:v.setUrl(QUrl(home_url(self.prefs)))
         else:self.focus_address()
         return v
     def close_signin(self,child,opener):
@@ -1280,8 +1434,14 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.remove(index)
 
     def open_link(self,req,opener):
-        if not req.isUserInitiated():return
         url=req.requestedUrl()
+        # Google sign-in can open a popup after an async call loses the gesture.
+        # The opener must be plain HTTPS and the destination must be the exact
+        # Google Accounts origin. All other popups still need a user gesture.
+        opened=opener.url()
+        auth_gesture=(opened.scheme()=='https' and opened.port(443)==443
+                      and not opened.userInfo() and google_identity(url))
+        if not req.isUserInitiated() and not auth_gesture:return
         if vendor_site(opener.url()) and (url.isEmpty() or blank_page(url) or vendor_site(url) or vendor_blob(url)):
             # Preserve user-initiated POST bodies, generated documents and opener.
             import weakref
@@ -1375,6 +1535,18 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.login_timer.stop()
         self.local_timer.stop()
         self.pair_stop()
+        if self.prefs.value('restoreSession',False,type=bool) and self.keep_sites:
+            urls=[]
+            for i in range(self.tabs.count()):
+                v=self.tabs.widget(i)
+                raw=v.url().toString(QUrl.ComponentFormattingOption.FullyEncoded)
+                profile=v.page().profile()
+                if valid(raw) and not profile.isOffTheRecord() and not hasattr(v.page(),'trusted') and not getattr(v.page(),'auth_popup',False) and raw not in urls:
+                    urls.append(raw)
+            self.prefs.setValue('sessionTabs',json.dumps(urls[:20]))
+        else:
+            self.prefs.remove('sessionTabs')
+        self.prefs.sync()
         self.tabs.deleteLater()
         for saved in self.remembered.values():saved.deleteLater()
         self.profile.deleteLater()

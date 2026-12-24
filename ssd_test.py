@@ -1,6 +1,9 @@
 from transfers import *
 from PyQt6.QtWidgets import QApplication
-import time,tempfile,libtorrent as lt,os
+import time,tempfile,libtorrent as lt,os,sys
+if not os.path.isdir('/dev/shm'):
+    print('SKIP: secondary-drive test needs a separate Linux mount (/dev/shm is absent on this host)')
+    sys.exit(0)
 app=QApplication([])
 with tempfile.TemporaryDirectory() as td:
     root=Path(td)

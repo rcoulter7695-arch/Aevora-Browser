@@ -1,3 +1,7 @@
+# RC14 development
+
+Desktop fixture suites ran on Windows 11 with Python 3.12 and PySide/PyQt 6.12: desktop/test.py, rc14_test.py, torrent_test.py, cookie_test.py, popup_test.py, source_sync_test.py and other suites passed. Linux-only and device suites could not run on this host. Real sign-in, installer upgrade and Android tests remain open. See RC14-TEST-REPORT.md for exact results and limits.
+
 # RC13
 
 Local fixtures exercise separate desktop profiles, host boundaries, Google popup POST preservation, tabs, YouTube and signed update verification. Live sign-in and native Windows and Android tests pending.

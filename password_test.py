@@ -6,6 +6,11 @@ from tempfile import TemporaryDirectory
 temp=TemporaryDirectory()
 os.environ['XDG_DATA_HOME']=temp.name
 os.environ['XDG_CONFIG_HOME']=temp.name
+# Windows uses APPDATA/LOCALAPPDATA for the vault location.
+os.environ['APPDATA']=temp.name
+os.environ['LOCALAPPDATA']=temp.name
+from PyQt6.QtCore import QStandardPaths
+QStandardPaths.writableLocation=staticmethod(lambda *a: temp.name+'/data')
 app=QApplication(['AegisTest'])
 salt=os.urandom(16)
 pw='mock passphrase 9843'
@@ -51,10 +56,10 @@ assert result==[24],result
 
 print('Vault tests passed')
 csvpath=Path(temp.name)/'test.csv'
-csvpath.write_text('\ufeffname,url,username,password,note\r\nx,https://Example.org/login,alice,"a,b""c","multi\nline"\r\nx,https://example.org/,alice,new,\nx,http://example.org/,bob,p,\n')
+csvpath.write_text('\ufeffname,url,username,password,note\r\nx,https://Example.org/login,alice,"a,b""c","multi\nline"\r\nx,https://example.org/,alice,new,\nx,http://example.org/,bob,p,\n',encoding='utf-8')
 assert import_rows(csvpath,[])==([['https://example.org','alice','a,b"c']],2)
 assert import_rows(csvpath,[['https://example.org','alice','keep']])==([],3)
-csvpath.write_text('"url","username","password","httpRealm"\n"https://example.org:8443","test","pass",""')
+csvpath.write_text('"url","username","password","httpRealm"\n"https://example.org:8443","test","pass",""',encoding='utf-8')
 assert import_rows(csvpath,[])[0]==[['https://example.org:8443','test','pass']]
 print('CSV tests passed')
 
@@ -103,6 +108,19 @@ def fake(action,ident,value=None):
         if ident not in store:raise OSError()
         return store[ident]
 dev.service=fake
+if os.name=='nt':
+    # Windows protects the device key with DPAPI instead of a keyring.
+    protected={}
+    def fake_dpapi(data,protect):
+        if protect:
+            token=os.urandom(8)
+            protected[token]=bytes(data)
+            return token
+        if data not in protected:raise OSError()
+        return protected[data]
+    dev.dpapi=fake_dpapi
+else:
+    protected=store
 def enable():
  d=app.activeModalWidget()
  d.findChild(QCheckBox).setChecked(True)
@@ -110,7 +128,7 @@ def enable():
 QTimer.singleShot(100,enable);manage(w,'fill')
 QTest.qWait(300)
 assert js("document.querySelector('input[type=password]').value==='demo-password'")
-assert store and not dev._session
+assert protected and not dev._session
 fixture('<form><input type=email><input type=password></form>')
 manage(w,'fill')
 QTest.qWait(300)
@@ -120,8 +138,12 @@ def forget_test():
  click(d,'Forget this device')
  d.reject()
 QTimer.singleShot(100,forget_test);manage(w)
-assert not store
-print('Remembered fill and revocation passed with simulated keyring')
+if os.name=='nt':
+    # DPAPI has no central store to clear; forgetting removes the file.
+    assert not (Path(temp.name)/'data'/'autofill-v1.bin').exists()
+else:
+    assert not store
+print('Remembered fill and revocation passed with simulated device protection')
 print('Quick save, autofill, existing password and origin guards passed')
 
 w.close()

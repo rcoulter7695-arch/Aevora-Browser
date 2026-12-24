@@ -4,12 +4,51 @@ from tempfile import mkdtemp
 from PyQt6.QtCore import QTimer,QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QPushButton,QTreeWidget,
-    QTreeWidgetItem,QInputDialog,QFileDialog,QMessageBox,QLabel)
+    QTreeWidgetItem,QInputDialog,QFileDialog,QMessageBox,QLabel,QWidget,QSpinBox)
 
-from PyQt6.QtCore import QStorageInfo,QSettings,QStandardPaths
+from PyQt6.QtCore import QStorageInfo,QSettings,QStandardPaths,Qt,QPointF
 from PyQt6.QtWidgets import QComboBox,QLineEdit,QCheckBox,QDialogButtonBox
 from tempfile import TemporaryDirectory
+from collections import deque
 import sys
+
+class SpeedGraph(QWidget):
+    """Small download and upload speed history for the selected torrent."""
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        self.history=deque(maxlen=60)
+        self.setMinimumHeight(70)
+        self.setToolTip('Download (teal) and upload (amber) speed, last 30 seconds')
+    def add(self,down,up):
+        self.history.append((max(0,float(down)),max(0,float(up))))
+        self.update()
+    def clear(self):
+        self.history.clear()
+        self.update()
+    def paintEvent(self,event):
+        from PyQt6.QtGui import QPainter,QColor,QPen,QPainterPath
+        p=QPainter(self)
+        p.fillRect(self.rect(),QColor('#0d1b24'))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w,h=self.width(),self.height()
+        p.setPen(QPen(QColor('#22394a'),1))
+        for y in (h//4,h//2,3*h//4):
+            p.drawLine(0,y,w,y)
+        if len(self.history)>1:
+            peak=max(max(d,u) for d,u in self.history) or 1
+            for index,color in ((0,QColor('#18bfaa')),(1,QColor('#e6a439'))):
+                path=QPainterPath()
+                step=w/max(1,len(self.history)-1)
+                for i,sample in enumerate(self.history):
+                    x=i*step
+                    y=h-3-(h-8)*min(1.0,sample[index]/peak)
+                    if i==0:path.moveTo(QPointF(x,y))
+                    else:path.lineTo(QPointF(x,y))
+                p.setPen(QPen(color,2))
+                p.drawPath(path)
+        p.setPen(QColor('#9fb7c4'))
+        p.drawText(8,15,'Speed graph • peak scale auto')
+        p.end()
 
 class DownloadButton(QPushButton):
     """Draw over the existing icon without changing toolbar geometry."""
@@ -142,11 +181,55 @@ def parameters(source):
     p.flags |= lt.torrent_flags.duplicate_is_error
     return p
 
-def make_session(local=False):
+def make_session(local=False,upnp=True,natpmp=True,lsd=False,ipv6=True,interface='',
+                 download_limit=0,upload_limit=0,discovery=None,utp=False):
+    """Create a torrent session. discovery= is kept for older callers/tests.
+
+    Settings follow qBittorrent's defaults where they differ from libtorrent's:
+    prefer TCP over uTP when both work on a connection (libtorrent's default
+    peer-proportional mode cut download speed by about half on our test host),
+    a 500-connection limit with 100 per torrent, 20 upload slots, a larger file
+    pool and listen queue. Local peer discovery defaults off because it tells
+    the local network that a torrent is running; the checkbox in the Downloads
+    window can turn it back on.
+    """
     import libtorrent as lt
-    opts=dict(enable_ip_notifier=False,enable_upnp=False,enable_natpmp=False,enable_lsd=False,
-              enable_dht=not local,ssrf_mitigation=True,listen_interfaces='127.0.0.1:0' if local else '0.0.0.0:0')
+    if discovery is not None:
+        upnp=natpmp=lsd=bool(discovery)
+    opts=dict(enable_ip_notifier=False,
+              enable_upnp=bool(upnp and not local),
+              enable_natpmp=bool(natpmp and not local),
+              enable_lsd=bool(lsd and not local),
+              enable_dht=not local,ssrf_mitigation=True,
+              mixed_mode_algorithm=0,
+              enable_incoming_utp=bool(utp and not local),
+              enable_outgoing_utp=bool(utp and not local),
+              connections_limit=500,unchoke_slots_limit=20,
+              file_pool_size=100,listen_queue_size=30)
+    if local:
+        opts['listen_interfaces']='127.0.0.1:0'
+    elif interface:
+        # Bind outbound and listening IPv4 sockets to the chosen adapter address.
+        opts['listen_interfaces']=str(interface)+':0'
+        opts['outgoing_interfaces']=str(interface)
+    else:
+        opts['listen_interfaces']='0.0.0.0:0,[::]:0' if ipv6 else '0.0.0.0:0'
+    if download_limit>0:opts['download_rate_limit']=int(download_limit)*1024
+    if upload_limit>0:opts['upload_rate_limit']=int(upload_limit)*1024
     return lt.session(opts)
+
+def interface_choices():
+    from PyQt6.QtNetwork import QNetworkInterface
+    items=[('Any interface (system default)','')]
+    for iface in QNetworkInterface.allInterfaces():
+        try:
+            if not (iface.flags()&QNetworkInterface.InterfaceFlag.IsUp):continue
+        except AttributeError:continue
+        for entry in iface.addressEntries():
+            ip=entry.ip().toString()
+            if ':' in ip or entry.ip().isLoopback():continue
+            items.append((iface.name()+'  •  '+ip,ip))
+    return items
 
 def torrent_prefix(p):
     import hashlib
@@ -170,7 +253,7 @@ class Transfers(QDialog):
     def __init__(self,parent):
         super().__init__(parent)
         self.setWindowTitle('Aevora • Downloads')
-        self.resize(850,470)
+        self.resize(900,620)
         self.session=None
         self.jobs={}
         layout=QVBoxLayout(self)
@@ -190,17 +273,136 @@ class Transfers(QDialog):
         self.recall.setChecked(self.settings.value('partialRecall',False,type=bool))
         self.recall.toggled.connect(self.recall_changed)
         layout.addWidget(self.recall)
+        def flag_setting(key,default=True):
+            if self.settings.contains('torrent'+key):return self.settings.value('torrent'+key,default,type=bool)
+            return self.settings.value('torrentDiscovery',False if key in ('Lsd','Utp') else default,type=bool)
+        discovery=QHBoxLayout()
+        self.discovery_boxes={}
+        for key,label,tip in [('Upnp','UPnP','Ask the router to open a port with UPnP. Uses the local network only.'),
+                              ('Natpmp','NAT-PMP','Ask the router to open a port with NAT-PMP. Uses the local network only.'),
+                              ('Lsd','Local peer discovery','Find peers on the same local network. Off by default: it tells devices on your LAN that a torrent is running.'),
+                              ('Utp','µTP (UDP)','Also use uTP over UDP. Off by default: uTP cut this host\u2019s measured speed to about half. TCP works with almost all peers.'),
+                              ('Ipv6','IPv6 listening','Listen on IPv4 and IPv6. Peers can see your public IPv6 address.')]:
+            box=QCheckBox(label)
+            box.setToolTip(tip)
+            box.setChecked(flag_setting(key))
+            box.toggled.connect(self.options_changed)
+            self.discovery_boxes[key]=box
+            discovery.addWidget(box)
+        discovery.addStretch(1)
+        layout.addLayout(discovery)
+        row=QHBoxLayout()
+        row.addWidget(QLabel('Download limit'))
+        self.down_limit=QSpinBox()
+        self.down_limit.setRange(0,1000000)
+        self.down_limit.setSuffix(' KiB/s')
+        self.down_limit.setSpecialValueText('Unlimited')
+        self.down_limit.setValue(self.settings.value('torrentDownLimit',0,type=int))
+        self.down_limit.valueChanged.connect(self.options_changed)
+        row.addWidget(self.down_limit)
+        row.addWidget(QLabel('Upload limit'))
+        self.up_limit=QSpinBox()
+        self.up_limit.setRange(0,1000000)
+        self.up_limit.setSuffix(' KiB/s')
+        self.up_limit.setSpecialValueText('Unlimited')
+        self.up_limit.setValue(self.settings.value('torrentUpLimit',0,type=int))
+        self.up_limit.valueChanged.connect(self.options_changed)
+        row.addWidget(self.up_limit)
+        layout.addLayout(row)
+        row=QHBoxLayout()
+        row.addWidget(QLabel('Network interface'))
+        self.interface=QComboBox()
+        self.interface.setToolTip('Bind torrent traffic to this adapter. Select a VPN adapter to keep torrent traffic on the VPN. This is a binding, not a kill switch.')
+        for label,ip in interface_choices():self.interface.addItem(label,ip)
+        saved_iface=self.settings.value('torrentInterface','')
+        index=self.interface.findData(saved_iface)
+        self.interface.setCurrentIndex(index if index>=0 else 0)
+        self.interface.currentIndexChanged.connect(self.options_changed)
+        row.addWidget(self.interface,1)
+        layout.addLayout(row)
+        self.option_note=QLabel('Discovery and interface changes apply after all current torrents finish. Speed limits apply now.')
+        layout.addWidget(self.option_note)
         self.tree=QTreeWidget()
         self.tree.setRootIsDecorated(False)
-        self.tree.setHeaderLabels(['Download','Status','Progress','Speed','Time left'])
-        self.tree.setColumnWidth(0,300)
+        self.tree.setHeaderLabels(['Download','Status','Progress','Speed','Time left','Upload','Seeds / peers','Ratio','Health'])
+        self.tree.setColumnWidth(0,260)
         self.tree.setColumnWidth(1,160)
-        layout.addWidget(self.tree)
-        buttons([(name,lambda a=name:self.action(a)) for name in ('Pause','Resume','Cancel','Open folder')])
+        layout.addWidget(self.tree,1)
+        self.graph=SpeedGraph()
+        layout.addWidget(self.graph)
+        buttons([(name,lambda a=name:self.action(a)) for name in ('Pause','Resume','Cancel','Open folder','Files…')])
         layout.addWidget(QLabel('Closing this panel keeps transfers running. Quitting Aevora stops them and keeps partial torrent files.'))
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.setInterval(500)
+    def session_options(self):
+        s=self.settings
+        def flag(key,default=True):
+            if s.contains('torrent'+key):return s.value('torrent'+key,default,type=bool)
+            return s.value('torrentDiscovery',default,type=bool)
+        return dict(upnp=flag('Upnp'),natpmp=flag('Natpmp'),lsd=flag('Lsd'),ipv6=flag('Ipv6'),
+                    utp=flag('Utp'),
+                    interface=self.interface.currentData() or '',
+                    download_limit=self.down_limit.value(),upload_limit=self.up_limit.value())
+    def options_changed(self,*_):
+        s=self.settings
+        for key,box in self.discovery_boxes.items():s.setValue('torrent'+key,box.isChecked())
+        s.setValue('torrentInterface',self.interface.currentData() or '')
+        s.setValue('torrentDownLimit',self.down_limit.value())
+        s.setValue('torrentUpLimit',self.up_limit.value())
+        s.sync()
+        if self.session is not None:
+            limits=self.session_options()
+            self.session.apply_settings({'download_rate_limit':limits['download_limit']*1024,
+                                         'upload_rate_limit':limits['upload_limit']*1024})
+            if not any(k=='peer' for k,_,_,_ in self.jobs.values()):
+                self.session=None
+                self.option_note.setText('Connection options saved.')
+            else:
+                self.option_note.setText('Speed limits applied. Other connection option changes apply after all current torrents finish.')
+        else:
+            self.option_note.setText('Connection options saved for the next torrent.')
+    def select_files(self):
+        key=id(self.tree.currentItem())
+        if key not in self.jobs:return
+        kind,h,row,folder=self.jobs[key]
+        if kind!='peer' or not h:return
+        try:
+            if not h.status().has_metadata:
+                QMessageBox.information(self,'Choose files','Wait until the torrent metadata has loaded, then try again.')
+                return
+            ti=h.torrent_info()
+        except Exception as exc:
+            QMessageBox.warning(self,'Choose files',str(exc)[:200])
+            return
+        current=list(h.file_priorities())
+        d=QDialog(self)
+        d.setWindowTitle('Choose files to download')
+        d.resize(620,420)
+        box=QVBoxLayout(d)
+        box.addWidget(QLabel('Checked files download. Unchecked files are skipped.'))
+        files=QTreeWidget()
+        files.setHeaderLabels(['File','Size','Downloaded'])
+        files.setRootIsDecorated(False)
+        fs=ti.files()
+        for i in range(ti.num_files()):
+            item=QTreeWidgetItem([fs.file_path(i),'%.1f MiB'%(fs.file_size(i)/1048576),'%.0f%%'%(100*fs.file_progress(i))])
+            item.setFlags(item.flags()|Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(0,Qt.CheckState.Checked if i<len(current) and current[i] else Qt.CheckState.Unchecked)
+            item.setData(0,Qt.ItemDataRole.UserRole,i)
+            files.addTopLevelItem(item)
+        box.addWidget(files,1)
+        ok=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        ok.accepted.connect(d.accept)
+        ok.rejected.connect(d.reject)
+        box.addWidget(ok)
+        if d.exec():
+            priorities=[4 if files.topLevelItem(i).checkState(0)==Qt.CheckState.Checked else 0 for i in range(files.topLevelItemCount())]
+            try:
+                h.prioritize_files(priorities)
+                self.option_note.setText('File selection updated.')
+            except Exception as exc:
+                QMessageBox.warning(self,'Choose files',str(exc)[:200])
     def recall_changed(self,on):
         self.settings.setValue('partialRecall',on)
         if not on:self.settings.remove('partialFolders')
@@ -276,8 +478,12 @@ class Transfers(QDialog):
             QMessageBox.warning(self,'Cannot start torrent',str(exc)[:200].replace('<','‹'))
     def start(self,p,folder,name,resume=False):
         p.save_path=check_partial(p,folder) if resume else mkdtemp(prefix=torrent_prefix(p),dir=folder)
-        if self.session is None:self.session=make_session()
-        try:h=self.session.add_torrent(p)
+        if self.session is None:self.session=make_session(**self.session_options())
+        try:
+            h=self.session.add_torrent(p)
+            # Match qBittorrent's per-torrent connection and upload limits.
+            h.set_max_connections(100)
+            h.set_max_uploads(4)
         except Exception:
             try:
                 if not resume:Path(p.save_path).rmdir()
@@ -288,7 +494,7 @@ class Transfers(QDialog):
         self.remember_folder(p.save_path)
         return h
     def track(self,kind,h,name,folder):
-        row=QTreeWidgetItem(self.tree,[name,'Starting','—','—'])
+        row=QTreeWidgetItem(self.tree,[name,'Starting','—','—','—','—','—','—','—'])
         row.setToolTip(0,str(folder))
         self.tree.setCurrentItem(row)
         self.jobs[id(row)]=(kind,h,row,folder)
@@ -338,6 +544,7 @@ class Transfers(QDialog):
         self.jobs[key]=('done',None,row,folder)
         row.setText(1,status)
         row.setText(3,'—')
+        for column in (5,6,7,8):row.setText(column,'—')
         if status=='Complete':row.setText(2,'100%')
         if not any(j[0]=='peer' for j in self.jobs.values()):self.session=None
         if kind=='web':self.indicator(status)
@@ -347,6 +554,7 @@ class Transfers(QDialog):
         if key not in self.jobs:return
         kind,h,row,folder=self.jobs[key]
         if a=='Open folder':QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)));return
+        if a=='Files…':self.select_files();return
         if not h:return
         if a=='Cancel':
             if kind!='peer':h.cancel()
@@ -369,6 +577,12 @@ class Transfers(QDialog):
                     rate=s.download_payload_rate
                     seconds=left//rate if rate else 0
                     row.setText(4,('%dh %02dm'%(seconds//3600,seconds//60%60) if seconds>=3600 else '%dm %02ds'%(seconds//60,seconds%60)) if left and rate and not s.paused else '—')
+                    row.setText(5,'%.1f KiB/s'%(s.upload_rate/1024))
+                    row.setText(6,'%d / %d'%(s.num_seeds,s.num_peers))
+                    ratio=s.all_time_upload/max(1,s.all_time_download)
+                    row.setText(7,'%.2f'%ratio)
+                    row.setToolTip(7,'Downloaded %.1f MiB • Uploaded %.1f MiB'%(s.all_time_download/1048576,s.all_time_upload/1048576))
+                    row.setText(8,'Good' if s.num_complete>=5 else 'OK' if s.num_complete>=1 else 'Limited' if s.num_peers>0 else 'Searching')
                 elif h.state()==h.DownloadState.DownloadInterrupted and h.isPaused():
                     row.setText(1,'Interrupted')
                     row.setToolTip(1,h.interruptReasonString())
@@ -382,6 +596,17 @@ class Transfers(QDialog):
                     row.setText(1,'Paused' if h.isPaused() else 'Downloading')
                     row.setText(2,'%.1f%%'%(100*h.receivedBytes()/h.totalBytes()) if h.totalBytes()>0 else '%d KiB'%(h.receivedBytes()//1024))
             except RuntimeError:self.finish(key,'Stopped')
+        handle=None
+        current=self.tree.currentItem()
+        if current is not None and id(current) in self.jobs and self.jobs[id(current)][0]=='peer':
+            handle=self.jobs[id(current)][1]
+        if handle is None:
+            handle=next((h for kind,h,_,_ in self.jobs.values() if kind=='peer'),None)
+        if handle is not None:
+            try:
+                s=handle.status()
+                self.graph.add(s.download_rate,s.upload_rate)
+            except RuntimeError:pass
         self.indicator()
     def shutdown(self):
         if not self.timer.isActive():return True

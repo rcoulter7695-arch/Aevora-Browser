@@ -1,5 +1,11 @@
-import sys,os,tempfile,threading,ssl,subprocess,pathlib
+import sys,os,tempfile,threading,ssl,subprocess,pathlib,shutil
 sys.path[:0]=['desktop','cryptolinux','server']
+required=['json.jar','javacheck']
+missing=[name for name in required if not pathlib.Path(name).exists()]
+if missing or not shutil.which('java') or not shutil.which('keytool'):
+    print('SKIP: HTTPS sync test needs Java, keytool and test files not in the repository: %s (java: %s, keytool: %s)' % (
+        ', '.join(missing) or 'none missing', bool(shutil.which('java')), bool(shutil.which('keytool'))))
+    sys.exit(0)
 import vault,server
 with tempfile.TemporaryDirectory() as temp:
     root=pathlib.Path(temp)
@@ -31,7 +37,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert b'desktop.example' not in db.read_bytes()
     trust=str(root/'trust')
     subprocess.run(['keytool','-importcert','-noprompt','-file',cert,'-keystore',trust,'-storepass','localtest'],check=True)
-    subprocess.run(['java','-Djavax.net.ssl.trustStore='+trust,'-Djavax.net.ssl.trustStorePassword=localtest','-cp','json.jar:javacheck','org.aegis.preview.Interop',origin],check=True)
+    subprocess.run(['java','-Djavax.net.ssl.trustStore='+trust,'-Djavax.net.ssl.trustStorePassword=localtest','-cp',os.pathsep.join(required),'org.aegis.preview.Interop',origin],check=True)
     changed=one.copy()
     changed['zoom']='150'
     final=vault.exchange(session,changed,one)
