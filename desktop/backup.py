@@ -14,7 +14,7 @@ PREF_KEYS = (
     'ytfilter', 'js', 'images', 'loginPrompts', 'suggest', 'sleepTabs',
     'memSaver', 'consentHide', 'clean', 'rtc', 'noGL', 'refreshFilters',
     'aiCompat', 'ytlogin', 'protection', 'privacy', 'rule', 'remember',
-    'cookieSites',
+    'cookieSites', 'verifySites',
 )
 
 

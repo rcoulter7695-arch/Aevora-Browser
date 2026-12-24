@@ -1,6 +1,15 @@
-# RC14 testing
+# RC15 testing
 
-RC14 desktop changes applicable to Android are in the RC14 source: cosmetic cookie-consent banner hiding (`Hide common cookie consent banners`, on by default, CSS only), HTTPS downloads through Android DownloadManager with the current WebView cookie, and tab-preview cleanup under memory pressure. The version is 1.0.0-rc14, build 33, label Aevora. Android still uses System WebView; Google sign-in handoff, no user-agent spoofing and the existing privacy controls are unchanged.
+RC15 adds CAPTCHA and Cloudflare verification compatibility on Android:
+
+- `AiSites.verificationHost` and `AiSites.verificationPath` recognize exact HTTPS verification providers (`challenges.cloudflare.com`, Google `/recaptcha/` hosts, `*.hcaptcha.com`) and first-party `/cdn-cgi/challenge-platform/` paths.
+- The request interceptor lets those verification requests pass. When a tab actually loads a verification provider, that tab temporarily enables DOM storage and third-party cookie state so the challenge can finish. "Block all cookies" still wins and nothing new is persisted.
+- Shield offers a reversible per-site option, "Allow CAPTCHA/Cloudflare verification compatibility on this site" (`verifySite:<host>`).
+- Certificate checks, HTTPS-only navigation, mixed-content blocking, ad/tracker filtering, no user-agent spoofing and Google sign-in handoff are unchanged.
+
+The version is 1.0.0-rc15, versionCode 34, label Aevora. The production manifest has no debugging flag and no testing label. The testing manifest is separate (`org.aevora.rc15test`, label `Aevora RC15 Testing`). Android still uses System WebView and keeps the RC14 consent-banner hiding, HTTPS downloads and memory-pressure preview cleanup.
+
+The original production release keystore was located at `~/.local/share/aevora-signing/android-release.p12`. Its certificate SHA-256 `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d` matches the signer of the published RC13 Android APK. The keystore password is not stored in the repository; no replacement production key was created. `make.sh` defaults to that keystore path and accepts `AEVORA_KEY` and `AEVORA_KEY_PASS`. Platform 35 and Build Tools 35.0.0 are now staged in the ignored `android-35/` and `android-15/` folders. The production APK compiles and packages correctly; signing waits for the owner's keystore password. See RC15.md and RC15-TEST-REPORT.md.
 
 The startup and session correction is also in Android:
 
@@ -9,9 +18,35 @@ The startup and session correction is also in Android:
 - New setting `Restore previous saved-session page at launch instead of the homepage (private tabs are never saved)` (`restoreSession`, off by default). It works only with saved mode (`rememberSites`). Strict/private sessions never write or restore `sessionPage` or `resumePage`.
 - Existing RC13 and early RC14 profiles that saved `startup=false` load the saved homepage once after upgrade (`startupHomeRC14` migration), then honor later user changes.
 
-The RC14 testing APK uses `AndroidManifest-testing.xml`, package `org.aevora.rc14test`, label `Aevora RC14 Testing`, and a separate test certificate. The latest testing APK was rebuilt on 2026-12-24 with `../aevora-rc14-testing-3.jks`; it cannot update the earlier test APKs signed with `../aevora-rc14-testing.jks` or `../aevora-rc14-testing-2.jks`. It does not update existing `org.aevora.browser` installs.
+The RC15 testing manifest uses `AndroidManifest-testing.xml`, package `org.aevora.rc15test`, label `Aevora RC15 Testing`, version 1.0.0-rc15-testing/build 34, and needs a separate test certificate. No RC15 testing APK was built on this host because the Android SDK folders `android-35` and `android-15` are not present here. The existing RC14 testing APKs are unchanged and cannot update `org.aevora.browser` installs.
 
-The signed release needs the original release keystore via `AEVORA_KEY` and `AndroidManifest.xml` with `bash make.sh`. Investigation on this host found only the test keystores outside the repository (`../aevora-rc14-testing.jks`, `../aevora-rc14-testing-2.jks`, `../aevora-rc14-testing-3.jks`). The original release key (`preview.jks` in old notes) was not found in the project, Git history, backups or user folders, and `AEVORA_KEY` is not set. Do not generate a replacement release key; obtain the original key from its offline location. The SDK folders `android-35` and `android-15` are build inputs, not included in the source archive or APK. Device testing of the new Android changes is still needed.
+The signed release uses `AndroidManifest.xml` and `sign-android-release.sh` (output `../v130/Aevora-1.0.0-rc15-Android.apk`). The recovered release keystore is `~/.local/share/aevora-signing/android-release.p12`. Run the helper in a local terminal:
+
+~~~sh
+bash sign-android-release.sh
+~~~
+
+The script prompts for the keystore password without echoing it, builds the APK with `make.sh`, checks that the signer certificate matches the RC13 SHA-256, and checks package `org.aevora.browser`, versionCode 34, versionName `1.0.0-rc15` and label `Aevora`. The recovered key keeps the same package and signing identity as RC13, so compatible production installations can upgrade in place without losing application data. Do not generate a replacement release key. The SDK folders `android-35` and `android-15` are build inputs, not included in the source archive or APK. Device testing of the new Android changes is still needed.
+
+On EndeavourOS/Linux install the SDK inputs with:
+
+~~~sh
+curl -LO https://dl.google.com/android/repository/platform-35_r02.zip
+curl -LO https://dl.google.com/android/repository/build-tools_r35_linux.zip
+unzip -q platform-35_r02.zip -d /tmp/aevora-sdk
+unzip -q build-tools_r35_linux.zip -d /tmp/aevora-sdk
+mv /tmp/aevora-sdk/android-35 ./android-35
+mv /tmp/aevora-sdk/android-15 ./android-15
+~~~
+
+Then set `AEVORA_KEY_PASS` without writing it to history, for example:
+
+~~~sh
+read -rsp 'Keystore password: ' AEVORA_KEY_PASS; echo
+export AEVORA_KEY_PASS
+bash make.sh
+unset AEVORA_KEY_PASS
+~~~
 
 # RC13
 

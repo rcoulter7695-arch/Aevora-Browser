@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and verify the Aevora 1.0.0 RC14 AppImage on Linux x86_64.
+# Build and verify the Aevora 1.0.0 RC15 AppImage on Linux x86_64.
 # Target: EndeavourOS (Arch-based) or another Linux x86_64 host with glibc 2.34+.
 set -euo pipefail
 
@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 OUT_DIR="${OUT_DIR:-$ROOT/../v130}"
 WORK="${WORK:-$ROOT/.linux-build}"
-OUT="$OUT_DIR/Aevora-1.0.0-rc14-x86_64.AppImage"
+OUT="$OUT_DIR/Aevora-1.0.0-rc15-x86_64.AppImage"
 
 PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20250409/cpython-3.12.10%2B20250409-x86_64-unknown-linux-gnu-install_only.tar.gz"
 PBS_SHA="e9cf6f7da499a4400ba30ae1da8f7ef25ce97827bd8c1084717aa05438035186"
@@ -104,7 +104,7 @@ do
     [ -e "$WORK/verify/$required" ] || fail "Missing packaged file: $required"
 done
 [ -d "$WORK/verify/usr/app/adblock" ] || fail "Missing packaged module: adblock"
-ls "$WORK/verify/usr/app"/libtorrent*.so >/dev/null 2>&1 || fail "Missing packaged module: libtorrent"
+ls "$WORK/verify/usr/app"/libtorrent*.so >/dev/null 2>&1 || ls "$WORK/verify/usr/app"/libtorrent/*.so >/dev/null 2>&1 || fail "Missing packaged module: libtorrent"
 cmp "$WORK/verify/usr/app/aegis.py" "$ROOT/desktop/aegis.py" || fail "Packaged aegis.py does not match desktop/aegis.py"
 
 echo "Running packaged offscreen self-test"

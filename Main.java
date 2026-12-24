@@ -163,9 +163,19 @@ public class Main extends Activity {
 
  volatile String aiRoot="";
  volatile boolean aiCompat;
+ boolean verifySite(String url){
+   String h=hostOf(url);
+   return !h.isEmpty() && store.getBoolean("verifySite:"+h,false);
+ }
+ boolean verificationActive(String url){
+   return verifySite(url) || AiSites.verificationHost(url) || AiSites.verificationPath(url);
+ }
+ boolean allowThirdParty(WebView view){
+   return privacyChoice("cookieRule")==1 || (view!=null && verificationActive(view.getUrl()));
+ }
  boolean storageAllowed(String url){
    return privacyChoice("cookieRule")!=2 && (keepSites() || (aiCompat&&!AiSites.root(url).isEmpty()) ||
-     (store.getBoolean("loginStorage",false)&&AiSites.loginOrigin(url)));
+     (store.getBoolean("loginStorage",false)&&AiSites.loginOrigin(url)) || verificationActive(url));
  }
  void siteStorage(String url){
    aiRoot=AiSites.root(url);
@@ -176,7 +186,7 @@ public class Main extends Activity {
    int rule=privacyChoice("cookieRule");
    CookieManager jar=CookieManager.getInstance();
    jar.setAcceptCookie(rule!=2);
-   jar.setAcceptThirdPartyCookies(web,rule==1);
+   jar.setAcceptThirdPartyCookies(web,allowThirdParty(web));
    aiCompat=store.getBoolean("aiCompat",false);siteStorage(web.getUrl());
  }
  @Override protected void onPause(){
@@ -239,7 +249,7 @@ public class Main extends Activity {
  void about(){
    new AlertDialog.Builder(this).setIcon(getApplicationInfo().icon)
      .setTitle("Aevora Browser")
-     .setMessage("A New Era of Privacy\nVersion 1.0.0-rc14\n\nCreated by Randall Coulter\n© 2026 Randall Coulter\n\nPowered by Android System WebView. Uses domain filters derived from EasyList and EasyPrivacy.\n\nAevora application source is licensed under GNU GPL v3.")
+     .setMessage("A New Era of Privacy\nVersion 1.0.0-rc15\n\nCreated by Randall Coulter\n© 2026 Randall Coulter\n\nPowered by Android System WebView. Uses domain filters derived from EasyList and EasyPrivacy.\n\nAevora application source is licensed under GNU GPL v3.")
      .setNegativeButton("Updates",(d,i)->{android.content.SharedPreferences p=getSharedPreferences("release",0);new AlertDialog.Builder(this).setTitle("Browser updates").setMultiChoiceItems(new String[]{"Check GitHub for updates on launch"},new boolean[]{p.getBoolean("auto",true)},(box,j,on)->p.edit().putBoolean("auto",on).apply()).setPositiveButton("Check now",(box,j)->Release.check(this,true)).setNegativeButton("Close",null).show();})
      .setPositiveButton("Close",null)
      .setNeutralButton("Copyright and licenses",(d,i)->licenses()).show();
@@ -598,7 +608,7 @@ public class Main extends Activity {
    view.getSettings().setDomStorageEnabled(allow);
  }
  void configureTab(WebView view){
-   CookieManager.getInstance().setAcceptThirdPartyCookies(view,privacyChoice("cookieRule")==1);
+   CookieManager.getInstance().setAcceptThirdPartyCookies(view,allowThirdParty(view));
    configureStorage(view,view.getUrl());
    view.getSettings().setJavaScriptEnabled(store.getBoolean("js",true));
    view.getSettings().setLoadsImagesAutomatically(store.getBoolean("images",true));
@@ -664,6 +674,18 @@ public class Main extends Activity {
      public void doUpdateVisitedHistory(WebView w,String url,boolean reload){if(w==web)displayAddress(url);}
      public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest req){
        Uri uri=req.getUrl();String h=uri.getHost();
+       String target=uri.toString();
+       // Narrow verification compatibility: known CAPTCHA and Cloudflare
+       // challenge endpoints are not blocked. When a page actually loads a
+       // verification provider, give that tab temporary DOM storage and
+       // third-party cookie state so the challenge can finish. Block all
+       // cookies still wins and nothing is persisted.
+       if(!req.isForMainFrame() && privacyChoice("cookieRule")!=2 &&
+          (AiSites.verificationHost(target) || AiSites.verificationPath(target))){
+         w.post(()->{if(!w.getSettings().getDomStorageEnabled())w.getSettings().setDomStorageEnabled(true);
+           CookieManager.getInstance().setAcceptThirdPartyCookies(w,true);});
+         return null;
+       }
        if(!block || h==null || !"https".equalsIgnoreCase(uri.getScheme()))return null;
        if(!req.isForMainFrame() && !owner.isEmpty() && store.getBoolean("shieldOff:"+owner,false))return null;
        if(!req.isForMainFrame()&&AiSites.loginAsset(owner,uri.toString()))return null;
@@ -803,16 +825,17 @@ public class Main extends Activity {
  void shield(){
    String host=currentHost;
    if(host.isEmpty())return;
-   String key="shieldOff:"+host;
-   boolean off=store.getBoolean(key,false);
+   String key="shieldOff:"+host,vkey="verifySite:"+host;
+   boolean off=store.getBoolean(key,false),verify=store.getBoolean(vkey,false);
+   String[] items={off?"Enable protection":"Pause protection for this site",
+     verify?"Turn off CAPTCHA/Cloudflare verification compatibility":"Allow CAPTCHA/Cloudflare verification compatibility on this site"};
    new AlertDialog.Builder(this).setTitle("Aevora Shield")
-    .setMessage(host+"\n"+hits.get()+" requests blocked this session. This setting applies to this hostname.").setNegativeButton("Cancel",null)
-    .setPositiveButton(off?"Enable protection":"Pause protection",(d,n)->{
-        if(host.equals(currentHost)){
-          store.edit().putBoolean(key,!off).apply();
-          web.reload();
-        }
-    }).show();
+    .setMessage(host+"\n"+hits.get()+" requests blocked this session. These settings apply to this hostname.")
+    .setItems(items,(d,which)->{
+        if(!host.equals(currentHost))return;
+        store.edit().putBoolean(which==0?key:vkey,!(which==0?off:verify)).apply();
+        web.reload();
+    }).setNegativeButton("Cancel",null).show();
  }
  String cleaned(String raw){
    if(!store.getBoolean("clean",true))return raw;

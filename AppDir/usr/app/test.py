@@ -37,6 +37,18 @@ w.apply_settings()
 assert not w.guard.denies(config,claude,'xhr')
 assert w.guard.denies(config,chat,'xhr')
 assert w.guard.denies(config,QUrl('https://claude.ai.example.com/'),'xhr')
+claude_com=QUrl('https://claude.com/login')
+assert ai_site(QUrl('https://claude.com/'))=='claude.ai'
+assert ai_site(QUrl('https://www.claude.com/'))=='claude.ai'
+assert ai_site(QUrl('https://sso.claude.com/'))=='claude.ai'
+assert ai_site(QUrl('https://claude.com.evil.invalid/')) is None
+assert login_page(QUrl('https://claude.com/login'))
+assert login_page(QUrl('https://claude.com/oauth/authorize'))
+assert not login_page(QUrl('http://claude.com/login'))
+assert not w.guard.denies(config,claude_com,'xhr')
+assert not w.guard.denies(QUrl('https://assets-proxy.anthropic.com/x.js'),claude_com,'script')
+assert not w.guard.denies(QUrl('https://sso.claude.com/login'),claude_com,'script')
+assert w.guard.denies(config,QUrl('https://claude.com.evil.invalid/'),'xhr')
 assert not ai_resource(chat,QUrl('https://auth.openai.com.invalid/'))
 assert not ai_resource(chat,QUrl('http://auth.openai.com'))
 assert not ai_resource(QUrl('https://chatgpt.com:441/'),verify)
@@ -50,8 +62,12 @@ assert consent_resource(gsi,QUrl('https://accounts.google.com/_/signin/batchexec
 assert consent_resource(gsi,QUrl('https://www.gstatic.com/_/signin/script.js'))
 assert not consent_resource(gsi,QUrl('https://www.gstatic.com.evil.test/_/signin/script.js'))
 assert not consent_resource(gsi,QUrl('https://accounts.google.com/gsi/log'))
+assert consent_resource(gsi,QUrl('https://accounts.google.com/v3/signin/identifier'))
+assert consent_resource(gsi,QUrl('https://accounts.google.com/v3/signin/challenge/pwd'))
 assert not consent_resource(gsi,QUrl('https://www.google-analytics.com/analytics.js'))
 assert not consent_resource(claude,gsi)
+claude_com_req=SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://claude.com/login'),origin=gsi)
+assert w.cookie_policy(claude_com_req)
 assert not w.guard.denies(gsi,claude,'subframe')
 for bad in ['https://accounts.google.com.example.org','http://accounts.google.com','https://accounts.google.com:8080']:
     assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=claude,origin=QUrl(bad)))
@@ -63,7 +79,9 @@ assert not w.cookie_policy(google_req)
 w.prefs.setValue('rule',0)
 w.prefs.setValue('aiCompat',False)
 w.apply_settings()
-assert not w.cookie_policy(request)
+# CAPTCHA/Cloudflare verification helper cookies stay allowed without AI mode.
+assert w.cookie_policy(request)
+assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=chat,origin=QUrl('https://statsig.anthropic.com/v1/initialize')))
 assert w.cookie_policy(google_req)
 for third in ['https://accounts.google.com/gsi/log','https://accounts.google.com:444/gsi/transform','http://accounts.google.com/gsi/transform','https://www.google-analytics.com/analytics.js','https://accounts.google.com.example.org/gsi/transform']:
     assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://other.invalid'),origin=QUrl(third))),third
@@ -165,7 +183,7 @@ def verify_license():
 def verify_about():
     d=app.activeModalWidget()
     labels=[label.text() for label in d.findChildren(QLabel)]
-    assert 'Created by Randall Coulter' in labels and '1.0.0 RC14' in labels
+    assert 'Created by Randall Coulter' in labels and '1.0.0 RC15' in labels
     QTimer.singleShot(50,verify_license)
     next(b for b in d.findChildren(QPushButton) if b.text()=='Copyright and licenses').click()
     d.accept()

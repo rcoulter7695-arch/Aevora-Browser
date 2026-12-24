@@ -7,6 +7,11 @@ aapt2 compile --dir res -o icons.zip
 aapt2 link icons.zip -o raw.apk -I android-35/android.jar --manifest AndroidManifest.xml -A assets
 zip -qj raw.apk dex130/classes.dex
 zipalign -f 4 raw.apk aligned.apk
-apksigner sign --ks "${AEVORA_KEY:?Set AEVORA_KEY}" --out ../v130/Aevora-1.0.0-rc14-Android.apk aligned.apk
-apksigner verify --verbose ../v130/Aevora-1.0.0-rc14-Android.apk
-aapt dump badging ../v130/Aevora-1.0.0-rc14-Android.apk | head -10
+key="${AEVORA_KEY:-$HOME/.local/share/aevora-signing/android-release.p12}"
+if [ -n "${AEVORA_KEY_PASS:-}" ]; then
+  apksigner sign --ks "$key" --ks-pass env:AEVORA_KEY_PASS --out ../v130/Aevora-1.0.0-rc15-Android.apk aligned.apk
+else
+  apksigner sign --ks "$key" --out ../v130/Aevora-1.0.0-rc15-Android.apk aligned.apk
+fi
+apksigner verify --verbose ../v130/Aevora-1.0.0-rc15-Android.apk
+aapt dump badging ../v130/Aevora-1.0.0-rc15-Android.apk | head -10

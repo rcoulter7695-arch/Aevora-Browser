@@ -1,6 +1,6 @@
-# RC14 development
+# RC15 development
 
-RC14 files are not published yet. Use RC13 until Randall approves RC14. See [RC14 guide](RC14.md), [progress log](RC14-PROGRESS.md), [test report](RC14-TEST-REPORT.md) and [Linux build guide](LINUX-BUILD.md).
+RC15 files are not published yet. Use RC13 until Randall approves a release. See [RC15 guide](RC15.md), [RC15 test report](RC15-TEST-REPORT.md), [RC14 guide](RC14.md) and [Linux build guide](LINUX-BUILD.md). RC15 keeps existing profiles, bookmarks, passwords and site settings. The Android production APK needs the original release keystore; do not create a replacement production key without owner approval.
 
 # RC13 testing
 

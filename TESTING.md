@@ -1,6 +1,8 @@
-# RC14 development
+# RC15 development
 
-Desktop fixture suites ran on Windows 11 with Python 3.12 and PySide/PyQt 6.12: desktop/test.py, rc14_test.py, torrent_test.py, cookie_test.py, popup_test.py, source_sync_test.py and other suites passed. Linux-only and device suites could not run on this host. Real sign-in, installer upgrade and Android tests remain open. See RC14-TEST-REPORT.md for exact results and limits.
+Owner manual Linux desktop testing on EndeavourOS passed all 14 checks, including Cloudflare, Google reCAPTCHA, hCaptcha, YouTube ad blocking, ChatGPT authentication, Gmail, YouTube login, bookmarks, passwords, torrent downloads, homepage startup, browser responsiveness and Claude Google sign-in using the scoped `Reset Claude sign-in` action. The underlying cause of the missing authentication cookie was not conclusively established; see RC15-TEST-REPORT.md for the investigation. The reCAPTCHA v3 demo showed a quota warning and the Turnstile demo used a public testing key.
+
+Automated regression suites passed on 2026-12-24 with PyQt6/PyQt6-WebEngine and the packaged Python 3.12.10 runtime: rc15_test.py, desktop/test.py, cookie_test.py, trusted_test.py, session_test.py, popup_test.py, github_test.py, claude_auth_test.py, claude_live_test.py, source_sync_test.py, rc14_test.py and the additional fixture suites listed in RC15-TEST-REPORT.md. JVM checks AiSitesTest.java, LoginTest.java and android_session_test.py passed. Windows installer, Android production signing/device tests remain open. See RC15-TEST-REPORT.md for exact results and limits.
 
 # RC13
 
