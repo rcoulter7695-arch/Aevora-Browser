@@ -21,11 +21,11 @@ Back up the encrypted key and passphrase separately. Record the public fingerpri
 
 ## Prepare stable 1.0.0 after testing
 
-1. Set desktop BUILD and Android Release.BUILD to 33 and Android versionCode to 33. Update About screens, tests, manifest, installer metadata and output names to 1.0.0. Increase the integer on every release. Keep the same Android package ID and signing identity. Rebuild using BUILD.md.
+1. Set desktop BUILD and Android Release.BUILD to 34 and Android versionCode to 34. Update About screens, tests, manifest, installer metadata and output names to 1.0.0. Increase the integer on every release. Keep the same Android package ID and signing identity. Rebuild using BUILD.md.
 2. Finish any Windows code signing and Android signing before hashing. Place the final Aevora-1.0.0-x86_64.AppImage, Aevora-1.0.0-Windows-x64.exe and Aevora-1.0.0-Android.apk in dist. Recheck all three binaries on devices. Run
 
 ~~~sh
-python3 publish.py sign "$KEY" dist 1.0.0 33
+python3 publish.py sign "$KEY" dist 1.0.0 34
 (cd dist && sha256sum Aevora-* aegis.feed > SHA256SUMS.txt)
 ~~~
 

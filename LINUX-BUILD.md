@@ -1,4 +1,4 @@
-# Building and testing Aevora 1.0.0 RC14 on EndeavourOS
+# Building and testing Aevora 1.0.0 RC15 on EndeavourOS
 
 These steps build the Linux x86-64 AppImage natively on EndeavourOS. Use a regular user account. Do not run Aevora or the build as root.
 
@@ -21,8 +21,8 @@ The script checks each download digest before use and caches accepted files in `
 ## 2. Extract the source and check files
 
 ~~~sh
-unzip Aevora-1.0.0-rc14-Source.zip -d Aevora-Browser-rc14
-cd Aevora-Browser-rc14
+unzip Aevora-1.0.0-rc15-Source.zip -d Aevora-Browser-rc15
+cd Aevora-Browser-rc15
 sha256sum -c SHA256SUMS
 ~~~
 
@@ -41,7 +41,7 @@ The script:
 2. Checks that `desktop/`, `win/` and `AppDir/usr/app/` sources match.
 3. Downloads and verifies CPython 3.12.10 and the AppImage runtime.
 4. Stages `AppDir` in `.linux-build/AppDir` and installs the pinned requirements into the application folder.
-5. Packs the AppImage to `../v130/Aevora-1.0.0-rc14-x86_64.AppImage`.
+5. Packs the AppImage to `../v130/Aevora-1.0.0-rc15-x86_64.AppImage`.
 6. Extracts the image and checks required files, including the launcher, Python, Qt WebEngine, ad-block modules and the matching `aegis.py`.
 7. Runs the packaged offscreen self-test with a temporary `HOME`.
 8. Prints the AppImage path and SHA-256 digest.
@@ -51,20 +51,20 @@ You can change the output folder with `OUT_DIR=/path ./build-linux.sh`. You can 
 ## 4. Launch the AppImage
 
 ~~~sh
-chmod +x ../v130/Aevora-1.0.0-rc14-x86_64.AppImage
-../v130/Aevora-1.0.0-rc14-x86_64.AppImage
+chmod +x ../v130/Aevora-1.0.0-rc15-x86_64.AppImage
+../v130/Aevora-1.0.0-rc15-x86_64.AppImage
 ~~~
 
 If FUSE is unavailable or the mount fails, run:
 
 ~~~sh
-../v130/Aevora-1.0.0-rc14-x86_64.AppImage --appimage-extract-and-run
+../v130/Aevora-1.0.0-rc15-x86_64.AppImage --appimage-extract-and-run
 ~~~
 
 To install for the current user only:
 
 ~~~sh
-../v130/Aevora-1.0.0-rc14-x86_64.AppImage --install
+../v130/Aevora-1.0.0-rc15-x86_64.AppImage --install
 ~/Applications/Aegis.AppImage
 ~~~
 
@@ -74,13 +74,13 @@ Run the packaged self-test:
 
 ~~~sh
 HOME="$(mktemp -d)" QT_QPA_PLATFORM=offscreen \
-  ../v130/Aevora-1.0.0-rc14-x86_64.AppImage --appimage-extract-and-run --self-test
+  ../v130/Aevora-1.0.0-rc15-x86_64.AppImage --appimage-extract-and-run --self-test
 ~~~
 
 Check the digest:
 
 ~~~sh
-sha256sum ../v130/Aevora-1.0.0-rc14-x86_64.AppImage
+sha256sum ../v130/Aevora-1.0.0-rc15-x86_64.AppImage
 ~~~
 
 Manual checks on a real desktop:

@@ -2,17 +2,17 @@
 <h1 align="center">Aevora Browser</h1>
 <p align="center"><strong>A New Era of Privacy</strong><br>Private sessions, a compact toolbar and protection you can adjust for each site.</p>
 
-**RC14 is in development and not published.** RC13 is the current fallback for Windows, Linux and Android. [RC14 development guide](RC14.md) · [Progress log](RC14-PROGRESS.md) · [Test report](RC14-TEST-REPORT.md) · [RC13 trusted sites guide](RC13.md)
+**RC15 is published as a public prerelease.** All 14 Linux desktop acceptance checks and all 13 Android acceptance checks passed. The Windows installer was built and passed automated packaging checks, but it was not manually tested on Windows (waived by the owner). [RC15 release guide](RC15.md) · [RC15 test report](RC15-TEST-REPORT.md) · [RC15 release notes](RELEASE-1.0.0-rc15.md) · [RC14 guide](RC14.md) · [RC13 trusted sites guide](RC13.md)
 
-<p align="center"><strong>Public preview · 1.0.0 RC13</strong></p>
+<p align="center"><strong>Public prerelease · 1.0.0 RC15</strong></p>
 <p align="center">
-<a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases/download/v1.0.0-rc13/Aevora-1.0.0-rc13-Windows-x64.exe"><img src="docs/windows.svg" alt="Download Windows x64"></a>
-<a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases/download/v1.0.0-rc13/Aevora-1.0.0-rc13-x86_64.AppImage"><img src="docs/linux.svg" alt="Download Linux x86-64"></a>
-<a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases/download/v1.0.0-rc13/Aevora-1.0.0-rc13-Android.apk"><img src="docs/android.svg" alt="Android RC13 separate test app"></a>
+<a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases/download/v1.0.0-rc15/Aevora-1.0.0-rc15-Windows-x64.exe"><img src="docs/windows.svg" alt="Download Windows x64"></a>
+<a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases/download/v1.0.0-rc15/Aevora-1.0.0-rc15-x86_64.AppImage"><img src="docs/linux.svg" alt="Download Linux x86-64"></a>
+<a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases/download/v1.0.0-rc15/Aevora-1.0.0-rc15-Android.apk"><img src="docs/android.svg" alt="Download Android APK"></a>
 </p>
 <p align="center"><a href="https://github.com/rcoulter7695-arch/Aevora-Browser/releases">All releases and checksums</a> · <a href="SECURITY.md">Security</a> · <a href="TESTING.md">Testing</a></p>
 
-**Testing builds.** Windows Setup is unsigned. Check the SHA-256 digest against the file on the same release page. Google sign-in to Claude may still stall.
+**Testing builds.** Windows Setup is unsigned. Check the SHA-256 digest against the file on the same release page. Claude Google sign-in may need the scoped `Reset Claude sign-in` action in the Sign-in check window.
 
 ![Aevora desktop showing a local sample travel journal](docs/browser.png)
 
@@ -26,9 +26,9 @@ Pin everyday bookmarks, rearrange shortcuts and keep the rest in the bookmark ma
 
 <img src="docs/quick.png" width="540" alt="Aevora desktop Quick access editor with example bookmarks">
 
-## RC14 development
+## RC15
 
-RC14 adds an essential Google sign-in cookie exception on desktop, keeps Google Identity popups working after async sign-in steps, and enables UPnP, NAT-PMP, local peer discovery and IPv6 for torrents. Torrent rows now show upload speed, seeds, peers, share ratio and health. RC14 packages have not been built or tested yet.
+RC15 adds narrowly scoped CAPTCHA and Cloudflare verification compatibility on desktop and Android: third-party cookies for known verification providers (Turnstile, Google reCAPTCHA, hCaptcha), request-guard exceptions for the same endpoints and first-party `/cdn-cgi/challenge-platform/` paths, and a reversible per-site verification helper setting. "Block all cookies" still takes priority. Certificate validation, HTTPS-only navigation and user-agent behavior are unchanged. RC15 also adds scoped Claude sign-in diagnostics and `Reset Claude sign-in`, plus a Secure/HttpOnly-aware cookie deletion fix. The owner's manual Linux desktop testing passed all 14 checks, including Claude Google sign-in with the reset action. Android acceptance passed all 13 checks on the production-signed APK, including installation, upgrade without data loss, CAPTCHA, authentication, background stability and YouTube ad blocking. The Windows installer passed automated packaging checks but was not manually tested on Windows (owner waived manual Windows acceptance). See [RC15-TEST-REPORT.md](RC15-TEST-REPORT.md).
 
 ## RC13 testing
 

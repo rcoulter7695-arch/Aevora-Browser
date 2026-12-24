@@ -153,10 +153,10 @@ class Features:
         if not rows.count():rows.addItem('No blocked requests recorded yet')
         f.addWidget(rows)
         options={}
-        for key,label in [('unshield','Pause network ad filtering for this site'),('denyCookies','Block all cookies on this site'),('allowCookies','Allow third-party cookies on this site')]:
+        for key,label in [('unshield','Pause network ad filtering for this site'),('denyCookies','Block all cookies on this site'),('allowCookies','Allow third-party cookies on this site'),('verifySites','Allow CAPTCHA/Cloudflare verification helpers on this site (canvas readback and verification requests)')]: 
             b=QCheckBox(label);b.setChecked(site in hosts(self.prefs,key));b.setEnabled(bool(site))
             options[key]=b;f.addWidget(b)
-        note=QLabel('Exceptions are saved locally for this exact HTTPS host. Block all takes priority. Video filtering is separate.')
+        note=QLabel('Exceptions are saved locally for this exact HTTPS host. Block all takes priority. CAPTCHA/Cloudflare helper exceptions allow known verification providers only and are reversible. Video filtering is separate.')
         note.setWordWrap(True);f.addWidget(note)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(d.accept);buttons.rejected.connect(d.reject);f.addWidget(buttons)

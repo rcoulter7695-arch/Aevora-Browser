@@ -1,5 +1,5 @@
 # Copyright © 2026 Randall Coulter — GPL-3.0
-import sys, os, re
+import sys, os, re, time
 if sys.platform.startswith("linux"):
     os.environ["MESA_SHADER_CACHE_DISABLE"]="true"
     os.environ["__GL_SHADER_DISK_CACHE"]="0"
@@ -92,20 +92,55 @@ def auth_cookie(req):
         return path.startswith(('/gsi/','/o/oauth2/','/signin/','/v3/signin/'))
     return url.host()=='accounts.youtube.com'
 
+def verification_origin(url):
+    """Return the verification provider key for a CAPTCHA/Cloudflare endpoint.
+
+    Only exact HTTPS hosts and paths are accepted. Logging, analytics,
+    look-alike hosts and non-443 ports return None."""
+    if url.scheme()!='https' or url.port(443)!=443 or url.userInfo() or not url.host():
+        return None
+    host=url.host().lower(); path=url.path()
+    if host=='challenges.cloudflare.com':return 'turnstile'
+    if host in ('www.google.com','google.com','recaptcha.net','www.recaptcha.net'):
+        return 'recaptcha' if path.startswith('/recaptcha/') else None
+    if host in ('www.gstatic.com','ssl.gstatic.com'):
+        return 'recaptcha' if path.startswith('/recaptcha/') else None
+    if host=='hcaptcha.com' or host.endswith('.hcaptcha.com'):return 'hcaptcha'
+    return None
+
+def verification_path(url):
+    """First-party Cloudflare challenge platform paths on a plain HTTPS site."""
+    return (url.scheme()=='https' and url.port(443)==443 and not url.userInfo()
+            and bool(url.host()) and url.path().startswith('/cdn-cgi/challenge-platform/'))
+
+def verification_cookie(req):
+    """Allow third-party cookies for known CAPTCHA providers on HTTPS sites.
+
+    "Block all cookies" and per-site deny rules still take priority in
+    policy(). Only exact provider hosts/paths over HTTPS are accepted."""
+    if not req.thirdParty:
+        return True
+    first=req.firstPartyUrl
+    if first.scheme()!='https' or first.port(443)!=443 or first.userInfo() or not first.host():
+        return False
+    return verification_origin(req.origin) is not None
+
 _AI_SITES={
     'chatgpt.com':{'chatgpt.com','www.chatgpt.com','auth.openai.com','auth0.openai.com','auth.chatgpt.com','cdn.oaistatic.com','api.oaistatsig.com','ws.chatgpt.com'},
-    'claude.ai':{'claude.ai','www.claude.ai','platform.claude.com','statsig.anthropic.com','s-cdn.anthropic.com','api.anthropic.com'},
+    'claude.ai':{'claude.ai','www.claude.ai','claude.com','www.claude.com','sso.claude.com','platform.claude.com','assets-proxy.anthropic.com','statsig.anthropic.com','s-cdn.anthropic.com','api.anthropic.com'},
 }
 def ai_site(url):
     if url.scheme()!='https' or url.port(443)!=443 or url.userInfo():return None
+    host=url.host()
+    if host in ('claude.com','www.claude.com','sso.claude.com'):return 'claude.ai'
     for root in _AI_SITES:
-        if url.host() in (root,'www.'+root):return root
+        if host in (root,'www.'+root):return root
     return None
 
 def login_page(url):
     return (url.scheme()=='https' and not url.userInfo() and url.port(443)==443 and
             ((url.host()=='github.com' and url.path().split('/')[1:2] in (['login'],['session'],['sessions'],['signup']))
-            or (url.host() in ('claude.ai','www.claude.ai') and url.path().startswith('/login'))
+            or (url.host() in ('claude.ai','www.claude.ai','claude.com','www.claude.com') and url.path().startswith(('/login','/oauth/')))
             or url.host()=='accounts.google.com'))
 
 def google_identity(url):
@@ -116,7 +151,7 @@ def consent_resource(source,url):
     if not google_identity(source) or url.scheme()!='https' or url.port(443)!=443 or url.userInfo():
         return False
     if google_identity(url):
-        return url.path().startswith(('/_/','/signin/','/o/oauth2/','/gsi/')) and not url.path().startswith('/gsi/log')
+        return url.path().startswith(('/_/','/signin/','/v3/signin/','/o/oauth2/','/gsi/')) and not url.path().startswith('/gsi/log')
     return url.host() in ('www.gstatic.com','ssl.gstatic.com','accounts.gstatic.com') and url.path().startswith(('/_/','/accounts/','/recaptcha/','/signin/'))
 
 def ai_resource(source,url):
@@ -172,13 +207,17 @@ class Guard(QWebEngineUrlRequestInterceptor):
         if not self.enabled or url.scheme() not in ('https','wss'):
             return False
         if source.scheme()=='https' and source.port(443)==443 and source.host() in self.exceptions:return False
+        # Narrow verification compatibility: CAPTCHA and Cloudflare challenge
+        # endpoints must not be broken by filter lists or tracker rules.
+        if kind!='mainframe' and verification_origin(url):return False
+        if verification_path(url):return False
         if kind!='mainframe' and tracker(source.host(),url.host()):return True
         if self.youtube and url.host() in ('youtube.com','www.youtube.com','m.youtube.com','music.youtube.com','www.youtube-nocookie.com','youtube-nocookie.com') and url.path().startswith(('/pagead/','/api/stats/ads/','/youtubei/v1/player/ad_break')):
             return True
         if login_page(source) and url.scheme()=='https' and url.port(443)==443 and not url.userInfo():
             if source.host()=='github.com' and url.host()=='github.githubassets.com' and url.path().startswith('/assets/'):return False
             if google_identity(source) and consent_resource(source,url):return False
-            if google_identity(url) and url.path().startswith('/gsi/') and not url.path().startswith('/gsi/log'):return False
+            if google_identity(url) and url.path().startswith(('/gsi/','/v3/signin/')) and not url.path().startswith('/gsi/log'):return False
         if self.ai and consent_resource(source,url):return False
         if (self.ai and ai_site(source) and google_identity(url)
                 and url.path().startswith('/gsi/') and not url.path().startswith('/gsi/log')):
@@ -285,6 +324,68 @@ def load_label(url):
     if url.scheme()=='http':return 'HTTP'
     return 'Other scheme'
 
+def safe_target(url):
+    """Host and a known fixed sign-in path, never query, fragment or user info."""
+    host=url.host() or ('about' if url.scheme()=='about' else 'Local')
+    path=url.path()
+    if path.startswith(('/login','/o/oauth2','/v3/signin','/signin','/gsi','/oauth','/api/auth','/auth','/session','/cdn-cgi/')):
+        return (host+path)[:72]
+    return host
+
+CLAUDE_TRUSTED=frozenset(['claude.ai','www.claude.ai','claude.com','www.claude.com',
+    'sso.claude.com','platform.claude.com','accounts.google.com'])
+CLAUDE_HOSTS=frozenset(['claude.ai','www.claude.ai','claude.com','www.claude.com',
+    'sso.claude.com','platform.claude.com'])
+
+def claude_cookie_domain(domain):
+    d=(domain or '').lower().lstrip('.')
+    return d in CLAUDE_HOSTS or d.endswith('.claude.ai') or d.endswith('.claude.com')
+
+def watch_cookies(profile,known=None):
+    """Track cookie identities and Claude start-cookie lifecycle. Never store values."""
+    if hasattr(profile,'cookie_identities'):return profile.cookie_identities
+    known=known if known is not None else set()
+    profile.cookie_identities=known
+    profile.cookie_attrs={}
+    profile.auth_events=deque(maxlen=40)
+    profile.auth_marks=set()
+    def identity(c):return (c.domain(),c.path(),bytes(c.name()))
+    def added(c):
+        ident=identity(c);known.add(ident)
+        profile.cookie_attrs[ident]=(c.isSecure(),c.isHttpOnly())
+        if bytes(c.name())==b'__Host-google-start' and claude_cookie_domain(c.domain()):
+            profile.auth_marks.add(ident)
+            profile.auth_events.append(('added',time.monotonic()))
+    def removed(c):
+        ident=identity(c);known.discard(ident);profile.cookie_attrs.pop(ident,None)
+        if bytes(c.name())==b'__Host-google-start' and claude_cookie_domain(c.domain()):
+            profile.auth_marks.discard(ident)
+            profile.auth_events.append(('removed',time.monotonic()))
+    jar=profile.cookieStore()
+    jar.cookieAdded.connect(added)
+    jar.cookieRemoved.connect(removed)
+    return known
+
+def google_signin_flow(url):
+    """Return a fixed flow label for a Google sign-in popup. No URL or values."""
+    if not google_identity(url):return 'Other'
+    from PyQt6.QtCore import QUrlQuery
+    q=QUrlQuery(url)
+    redirect=q.queryItemValue('redirect_uri',QUrl.ComponentFormattingOption.FullyDecoded)
+    if q.queryItemValue('gsiwebsdk') or redirect in ('gis_transform','https://accounts.google.com/gsi/transform'):
+        return 'Google Identity Services'
+    if redirect=='https://claude.ai/login/popup-google-auth':return 'Claude custom popup'
+    return 'Google sign-in'
+
+def callback_params(url):
+    """Allowed query key names for Claude's callback, never values."""
+    if url.host() not in ('claude.ai','www.claude.ai','claude.com','www.claude.com'):return ''
+    if url.path()!='/login/popup-google-auth':return ''
+    from PyQt6.QtCore import QUrlQuery
+    keys={k for k,_ in QUrlQuery(url).queryItems(QUrl.ComponentFormattingOption.FullyDecoded)}
+    found=[k for k in ('code','state','error') if k in keys]
+    return ','.join(found) if found else 'none'
+
 def load_result(info):
     status=info.status()
     states=QWebEngineLoadingInfo.LoadStatus
@@ -323,7 +424,11 @@ class Page(QWebEnginePage):
             self.settings().setAttribute(QWebEngineSettings.WebAttribute.ReadingFromCanvasEnabled,
                 bool(self.ai_enabled() and (google_identity(url) or ai_site(url))))
     def acceptNavigationRequest(self,url,kind,main):
-        if main and hasattr(self,"trusted") and not (trusted_origin(url,self.trusted) or blank_page(url)):return False
+        if main and hasattr(self,"trusted") and not (trusted_origin(url,self.trusted) or blank_page(url)):
+            if getattr(self,'auth_popup',False):
+                if hasattr(self,'steps'):self.steps.append(load_label(url)+' • navigation refused')
+                if hasattr(self,'nav_trace'):self.nav_trace.append('Trusted profile refused '+load_label(url)+' • '+safe_target(url))
+            return False
         if main and url.scheme()=='magnet' and kind==self.NavigationType.NavigationTypeLinkClicked:
             self.magnet.emit(url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
             return False
@@ -401,10 +506,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.transfers=Transfers(self)
         self.profile.downloadRequested.connect(self.transfers.download)
         self.jar=self.profile.cookieStore()
-        self.cookies=set()
-        def identity(c):return (c.domain(),c.path(),bytes(c.name()))
-        self.jar.cookieAdded.connect(lambda c:self.cookies.add(identity(c)))
-        self.jar.cookieRemoved.connect(lambda c:self.cookies.discard(identity(c)))
+        self.cookies=watch_cookies(self.profile)
         self.jar.loadAllCookies()
         self.guard=Guard(self.profile)
         self.profile.setUrlRequestInterceptor(self.guard)
@@ -656,6 +758,9 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
                 target=QNetworkCookie(name)
                 target.setDomain(domain)
                 target.setPath(path)
+                secure,http=getattr(self.profile,'cookie_attrs',{}).get((domain,path,name),(False,False))
+                target.setSecure(secure)
+                target.setHttpOnly(http)
                 self.jar.deleteCookie(target)
                 from PyQt6.QtCore import QTimer
                 QTimer.singleShot(250,lambda:refresh() if d.isVisible() else None)
@@ -820,7 +925,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         logo=QLabel()
         logo.setPixmap(self.windowIcon().pixmap(80,80))
         layout.addWidget(logo,0,Qt.AlignmentFlag.AlignCenter)
-        for text,size,color in [('Aevora Browser',26,'#ffffff'),('A New Era of Privacy',15,'#67e2c5'),('1.0.0 RC14',13,'#67e2c5'),
+        for text,size,color in [('Aevora Browser',26,'#ffffff'),('A New Era of Privacy',15,'#67e2c5'),('1.0.0 RC15',13,'#67e2c5'),
                                 ('Created by Randall Coulter',18,'#ffffff'),('© 2026 Randall Coulter',14,'#b8cdd5')]:
             line=QLabel(text)
             line.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1227,6 +1332,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             host=req.firstPartyUrl.host() if req.firstPartyUrl.scheme()=='https' and req.firstPartyUrl.port(443)==443 else ''
             if rule==2 or host in denied:return False
             if host in allowed:return True
+            if req.thirdParty and verification_cookie(req):return True
             if rule==1 or cookie_allowed(req,compat) or auth_cookie(req):return True
             if ai and google_identity(req.firstPartyUrl) and google_identity(req.origin):return True
             if ai and ai_site(req.firstPartyUrl) and google_identity(req.origin):
@@ -1300,8 +1406,10 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         page=v.page()
         auth=getattr(page,'auth_popup',False)
         page.vendor_access=vendor_site(url) or (getattr(page,'vendor_child',False) and (blank_page(url) or vendor_blob(url)))
+        verify_current=bool(url.scheme()=='https' and url.port(443)==443 and not url.userInfo() and
+                           (url.host() in hosts(self.prefs,'verifySites') or verification_origin(url) or verification_path(url)))
         v.settings().setAttribute(QWebEngineSettings.WebAttribute.ReadingFromCanvasEnabled,
-                                  bool((login_page(url) and url.host()=='github.com') or workspace_document(url) or gmail_preview(url) or page.vendor_access or (self.guard.ai and (ai_site(url) or (auth and google_identity(url))))))
+                                  bool(verify_current or (login_page(url) and url.host()=='github.com') or workspace_document(url) or gmail_preview(url) or page.vendor_access or (self.guard.ai and (ai_site(url) or (auth and google_identity(url))))))
 
     def sign_report(self):
         v=self.view()
@@ -1315,26 +1423,106 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             'Google page requests blocked since opening '+str(getattr(self.guard,'consent_blocks',0)-page.block_start)]
         report.extend(page.steps)
         opener=page.opener_ref()
-        if opener is not None and any(self.tabs.widget(i) is opener for i in range(self.tabs.count())):
+        opener_live=opener is not None and any(self.tabs.widget(i) is opener for i in range(self.tabs.count()))
+        if opener_live:
             report.append('Original tab • '+getattr(opener,'last_load','Unknown'))
+        profile=page.profile()
+        report.append('Popup profile '+('Trusted' if hasattr(page,'trusted') else 'Saved session' if not profile.isOffTheRecord() else 'Private'))
+        report.append('Popup request '+getattr(page,'google_flow','Other'))
+        events=getattr(profile,'auth_events',())
+        now=time.monotonic()
+        recent=[e for e in events if now-e[1]<=600]
+        report.append('Claude sign-in cookie events added %d, removed %d' % (
+            sum(1 for kind,_ in recent if kind=='added'),
+            sum(1 for kind,_ in recent if kind=='removed')))
+        try:
+            from types import SimpleNamespace
+            claude_ok=self.cookie_policy(SimpleNamespace(thirdParty=False,firstPartyUrl=QUrl('https://claude.ai/login'),origin=QUrl('https://claude.ai/login')))
+        except Exception:
+            claude_ok=True
+        report.append('Claude cookies '+('allowed' if claude_ok else 'denied'))
+        trace=list(getattr(page,'nav_trace',[]))[-6:]
+        report.extend('Trace • '+line for line in trace)
         report.extend(f'{key} {n}' for key,n in page.errors_by_type.items())
         report.extend(f'{key} {n}' for key,n in (self.guard.google_counts.copy()-page.start_counts).items())
         if rule==2:report.append('Block all cookies prevents login.')
         if not self.guard.ai:report.append('Enable ChatGPT and Claude compatibility in Settings and start again.')
+        if hasattr(page,'trusted'):
+            report.append('Trusted hosts '+', '.join(sorted(getattr(page,'trusted',()))))
+        if trace and 'claude.ai/login/popup-google-auth' in trace[-1] and 'Stopped or replaced' in trace[-1]:
+            report.append('Claude callback stopped before loading. Start again from the original Claude tab.')
         from PyQt6.QtCore import QTimer
         from PyQt6 import sip
         shown=[]
-        def display(value=None):
+        state={'opener':None,'cookie':None}
+        cookie_query=opener_live and opener.page().url().host() in CLAUDE_HOSTS
+        def display():
+            if state['opener'] is None or (cookie_query and state['cookie'] is None):return
             if shown or sip.isdeleted(self) or sip.isdeleted(v) or v!=self.view():return
             shown.append(True)
-            report.append('Page '+(value if value in ('opener connected','opener missing') else 'unresponsive'))
+            if cookie_query:
+                report.append('Claude sign-in cookie '+(state['cookie'] if state['cookie'] in ('present','missing') else 'unknown'))
+            report.append('Page '+(state['opener'] if state['opener'] in ('opener connected','opener missing') else 'unresponsive'))
             box=QMessageBox(self)
             box.setWindowTitle('Sign-in check')
             box.setText('\n'.join(report))
             box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            if cookie_query:
+                reset_box=box.addButton('Reset Claude sign-in',QMessageBox.ButtonRole.ActionRole)
+                reset_box.clicked.connect(lambda:self.reset_claude_signin(v,opener if opener_live else None))
             box.open()
-        QTimer.singleShot(2500,display)
-        page.runJavaScript("window.opener && !window.opener.closed ? 'opener connected' : 'opener missing'",1,display)
+        def got_opener(value=None):
+            state['opener']=value if value in ('opener connected','opener missing') else 'unresponsive'
+            display()
+        def got_cookie(value=None):
+            state['cookie']=value if value in ('present','missing') else 'unknown'
+            display()
+        def timeout(*_):
+            if state['opener'] is None:state['opener']='unresponsive'
+            if cookie_query and state['cookie'] is None:state['cookie']='unknown'
+            display()
+        QTimer.singleShot(2500,timeout)
+        page.runJavaScript("window.opener && !window.opener.closed ? 'opener connected' : 'opener missing'",1,got_opener)
+        if cookie_query:
+            opener.page().runJavaScript("(()=>{try{return document.cookie.split('; ').some(c=>c.startsWith('__Host-google-start='))?'present':'missing'}catch(e){return 'unknown'}})()",1,got_cookie)
+
+    def reset_claude_auth(self,profile=None,views=()):
+        """Clear only Claude sign-in cookies and Claude site storage."""
+        profile=profile or self.profile
+        from PyQt6.QtNetwork import QNetworkCookie
+        count=0
+        attrs=getattr(profile,'cookie_attrs',{})
+        for domain,path,name in sorted(getattr(profile,'cookie_identities',())):
+            if not claude_cookie_domain(domain):continue
+            cookie=QNetworkCookie(name)
+            cookie.setDomain(domain)
+            cookie.setPath(path)
+            secure,http=attrs.get((domain,path,name),(False,False))
+            cookie.setSecure(secure)
+            cookie.setHttpOnly(http)
+            profile.cookieStore().deleteCookie(cookie)
+            count+=1
+        clear=("(()=>{try{localStorage.clear();sessionStorage.clear();"
+               "if(window.caches&&caches.keys)caches.keys().then(k=>k.forEach(x=>caches.delete(x))).catch(()=>{});"
+               "if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations)navigator.serviceWorker.getRegistrations().then(r=>r.forEach(x=>x.unregister())).catch(()=>{});"
+               "if(indexedDB.databases)indexedDB.databases().then(d=>d.forEach(x=>{try{indexedDB.deleteDatabase(x.name)}catch(e){}})).catch(()=>{})}catch(e){}})()")
+        for view in views:
+            if view is not None and view.url().host() in CLAUDE_HOSTS:
+                view.page().runJavaScript(clear)
+        return count
+
+    def reset_claude_signin(self,popup,opener):
+        from PyQt6.QtCore import QUrl
+        profile=popup.page().profile()
+        views=[self.tabs.widget(i) for i in range(self.tabs.count())]
+        self.reset_claude_auth(profile,views)
+        if opener is not None and any(self.tabs.widget(i) is opener for i in range(self.tabs.count())):
+            self.close_signin(popup,opener)
+            opener.setUrl(QUrl('https://claude.ai/login'))
+        else:
+            index=self.tabs.indexOf(popup)
+            if index>=0:self.remove(index)
+        self.statusBar().showMessage('Claude sign-in data cleared in this profile. Other sites stay signed in. Start Google sign-in again.',10000)
 
     def sync_trusted(self,profile):
         for flag in QWebEngineSettings.WebAttribute:
@@ -1363,8 +1551,8 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             QMessageBox.information(self,'Trusted site','Your cookie policy blocks this site.')
             return
         sites=frozenset([host])
-        if host in ('claude.ai','www.claude.ai') and self.guard.ai:
-            sites=frozenset(['claude.ai','www.claude.ai','accounts.google.com'])
+        if host in ('claude.ai','www.claude.ai','claude.com','www.claude.com','sso.claude.com','platform.claude.com') and self.guard.ai:
+            sites=CLAUDE_TRUSTED
         if host in ('www.youtube.com','youtube.com','m.youtube.com'):
             sites=frozenset(['youtube.com','www.youtube.com','m.youtube.com','accounts.google.com'])
         if QMessageBox.question(self,'Remember this site?', 'Open a separate starred tab for '+', '.join(sorted(sites))+'? Cookies and website data can stay on disk. Sign in there. Repeat this action from a normal tab to reopen it. Other destinations require a normal tab.')!=QMessageBox.StandardButton.Yes:return
@@ -1375,6 +1563,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             name='AevoraTrusted-'+hashlib.sha256(','.join(sorted(sites)).encode()).hexdigest()
             saved=QWebEngineProfile(name,self)
             saved.trusted=sites
+            watch_cookies(saved)
             saved.setHttpCacheType(QWebEngineProfile.HttpCacheType.MemoryHttpCache)
             saved.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies)
             saved.cookieStore().setCookieFilter(trust_policy(sites,rule,denied))
@@ -1410,6 +1599,13 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             popup=getattr(p,'auth_popup',False)
             if popup and result!='Loading':
                 p.steps.append(load_label(info.url())+' • '+result)
+                if hasattr(p,'nav_trace'):
+                    detail=load_label(info.url())+' • '+safe_target(info.url())+' • '+result
+                    if result!='Loaded':
+                        detail+=f' ({info.errorCode()} {info.errorDomain().name} {info.errorString()})'
+                        params=callback_params(info.url())
+                        if params:detail+=' • callback params '+params
+                    p.nav_trace.append(detail)
             if self.view() is not v:return
             if popup and result=='Stopped or replaced' and ai_site(info.url())=='claude.ai':
                 self.statusBar().showMessage('If Google stalls, use Continue with email in the original Claude tab.',30000)
@@ -1461,9 +1657,11 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             child=self.new(False,opener.page().profile() if hasattr(opener.page(),"trusted") else None)
             page=child.page()
             page.steps=deque(maxlen=5)
+            page.nav_trace=deque(maxlen=10)
             page.opener_ref=parent
             page.sign_errors=0
             page.errors_by_type=Counter()
+            page.google_flow=google_signin_flow(url)
             page.start_counts=self.guard.google_counts.copy()
             windows=self.guard.login_windows
             token=object()
