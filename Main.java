@@ -18,13 +18,19 @@ public class Main extends Activity {
  android.content.SharedPreferences store;
  static final String HOME="https://duckduckgo.com/";
  volatile boolean block=true;
- String homepage(){return store.getString("home",HOME);}
+ String homepage(){String h=store.getString("home","");return valid(h)?h:HOME;}
  boolean valid(String s){
    if(s==null || !safe(Uri.parse(s)))return false;
    try{java.net.URI uri=new java.net.URI(s);return uri.getHost()!=null && uri.getRawUserInfo()==null;}
    catch(Exception e){return false;}
  }
  void loadHome(){if(ready)web.loadUrl(homepage());}
+ void migrateStartupHome(){
+   if(store.contains("startupHomeRC14"))return;
+   // Old RC13 and early RC14 profiles may keep startup=false. Load the
+   // saved homepage once, then honor later user changes.
+   store.edit().putBoolean("startup",true).putBoolean("startupHomeRC14",true).apply();
+ }
  LinearLayout browser;
  Bookmarks manager;
  final android.util.LruCache<String,android.graphics.Bitmap> icons=new android.util.LruCache<>(96);
@@ -125,13 +131,18 @@ public class Main extends Activity {
    browser.setVisibility(View.GONE);manager.setVisibility(View.VISIBLE);manager.showRoot();
  }
  volatile boolean youtube=true;
- String filterScript="";
+ String filterScript="",consentScript="";
  static boolean youtubeHost(String h){
    return "youtube.com".equals(h)||"www.youtube.com".equals(h)||"m.youtube.com".equals(h)||"music.youtube.com".equals(h)||"www.youtube-nocookie.com".equals(h)||"youtube-nocookie.com".equals(h);
  }
  void videoFilter(WebView w,String url){
    if(block && youtube && url!=null && !store.getBoolean("shieldOff:"+hostOf(url),false) && youtubeHost(Uri.parse(url).getHost()) && w.getSettings().getJavaScriptEnabled())
       w.evaluateJavascript(filterScript,null);
+ }
+ void consentFilter(WebView w,String url){
+   if(!consentScript.isEmpty() && store.getBoolean("consentHide",true) && url!=null &&
+      "https".equalsIgnoreCase(Uri.parse(url).getScheme()) && w.getSettings().getJavaScriptEnabled())
+      w.evaluateJavascript(consentScript,null);
  }
  int privacyChoice(String key){
    Object value=store.getAll().get(key);
@@ -172,6 +183,48 @@ public class Main extends Activity {
    super.onPause();timer.removeCallbacks(loginCheck);
    if(passwords!=null)passwords.lock();
    if(web!=null && keepSites() && !clearing)CookieManager.getInstance().flush();
+   if(web!=null && !clearing){
+     if(store.getBoolean("restoreSession",false) && keepSites()){
+       String current=recoverable(web.getUrl());
+       if(current!=null)store.edit().putString("sessionPage",current).apply();
+       else store.edit().remove("sessionPage").apply();
+     }else store.edit().remove("sessionPage").apply();
+   }
+ }
+ @Override public void onTrimMemory(int level){
+   super.onTrimMemory(level);
+   if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ui!=null)ui.previews.clear();
+ }
+ static final int STORAGE_REQUEST=832;
+ String[] pendingDownload;
+ void startDownload(String url,String agent,String disposition,String mime){
+   Uri uri=Uri.parse(url);
+   if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null){Toast.makeText(this,"Only HTTPS downloads are supported",0).show();return;}
+   if(Build.VERSION.SDK_INT<29 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)!=0){
+     pendingDownload=new String[]{url,agent,disposition,mime};
+     requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},STORAGE_REQUEST);return;
+   }
+   String name=URLUtil.guessFileName(url,disposition,mime).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").trim();
+   if(name.isEmpty()||name.equals(".")||name.equals(".."))name="download";
+   try{
+     DownloadManager.Request request=new DownloadManager.Request(uri);
+     if(mime!=null && !mime.trim().isEmpty())request.setMimeType(mime);
+     if(agent!=null && !agent.isEmpty())request.addRequestHeader("User-Agent",agent);
+     String cookie=CookieManager.getInstance().getCookie(url);
+     if(cookie!=null && !cookie.isEmpty())request.addRequestHeader("Cookie",cookie);
+     request.setTitle(name);request.setDescription(uri.getHost());
+     request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+     request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,name);
+     getSystemService(DownloadManager.class).enqueue(request);
+     Toast.makeText(this,"Download started: "+name,0).show();
+   }catch(Exception ex){Toast.makeText(this,"Could not start the download",1).show();}
+ }
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
+   super.onRequestPermissionsResult(code,permissions,grants);
+   if(code!=STORAGE_REQUEST)return;
+   String[] job=pendingDownload;pendingDownload=null;
+   if(job!=null && grants.length>0 && grants[0]==0)startDownload(job[0],job[1],job[2],job[3]);
+   else Toast.makeText(this,"Storage permission is needed for downloads on this Android version",1).show();
  }
  void applyPrefs(){
    cookiePolicy();
@@ -186,7 +239,7 @@ public class Main extends Activity {
  void about(){
    new AlertDialog.Builder(this).setIcon(getApplicationInfo().icon)
      .setTitle("Aevora Browser")
-     .setMessage("A New Era of Privacy\nVersion 1.0.0-rc13\n\nCreated by Randall Coulter\n© 2026 Randall Coulter\n\nPowered by Android System WebView. Uses domain filters derived from EasyList and EasyPrivacy.\n\nAevora application source is licensed under GNU GPL v3.")
+     .setMessage("A New Era of Privacy\nVersion 1.0.0-rc14\n\nCreated by Randall Coulter\n© 2026 Randall Coulter\n\nPowered by Android System WebView. Uses domain filters derived from EasyList and EasyPrivacy.\n\nAevora application source is licensed under GNU GPL v3.")
      .setNegativeButton("Updates",(d,i)->{android.content.SharedPreferences p=getSharedPreferences("release",0);new AlertDialog.Builder(this).setTitle("Browser updates").setMultiChoiceItems(new String[]{"Check GitHub for updates on launch"},new boolean[]{p.getBoolean("auto",true)},(box,j,on)->p.edit().putBoolean("auto",on).apply()).setPositiveButton("Check now",(box,j)->Release.check(this,true)).setNegativeButton("Close",null).show();})
      .setPositiveButton("Close",null)
      .setNeutralButton("Copyright and licenses",(d,i)->licenses()).show();
@@ -222,7 +275,7 @@ public class Main extends Activity {
    TextView label=new TextView(this);label.setText("Homepage");box.addView(label);
    EditText home=new EditText(this);home.setSingleLine();home.setText(homepage());box.addView(home);
    Button reset=new Button(this);reset.setText("Restore DuckDuckGo");reset.setOnClickListener(v->home.setText(HOME));box.addView(reset);
-   String[] keys={"startup","ads","ytfilter","js","images","loginPrompts","clean"},titles={"Open homepage at launch","Block ads and trackers","Block YouTube video ads (beta)","Allow JavaScript","Load images","Show autofill and save prompts","Remove tracking tags from pasted addresses"};
+   String[] keys={"startup","restoreSession","ads","ytfilter","consentHide","js","images","loginPrompts","clean"},titles={"Open homepage at launch","Restore previous saved-session page at launch instead of the homepage (private tabs are never saved)","Block ads and trackers","Block YouTube video ads (beta)","Hide common cookie consent banners (cosmetic only)","Allow JavaScript","Load images","Show autofill and save prompts","Remove tracking tags from pasted addresses"};
    CheckBox[] checks=new CheckBox[keys.length];
    for(int i=0;i<keys.length;i++){
      checks[i]=new CheckBox(this);checks[i].setText(titles[i]);checks[i].setChecked(store.getBoolean(keys[i],true));box.addView(checks[i]);
@@ -269,6 +322,7 @@ public class Main extends Activity {
      int policy=choice==2?selected(rule):0;
      boolean persist=choice==1 || (choice==2 && keep.isChecked() && policy!=2);
      e.putInt("privacyMode",choice).putInt("cookieRule",policy).putBoolean("rememberSites",persist);
+     if(!persist)e.remove("sessionPage");
      boolean aiChanged=aiCompat!=ai.isChecked();
      e.putBoolean("aiCompat",ai.isChecked()).putBoolean("tabPreview",previews.isChecked()).putBoolean("loginStorage",loginStorage.isChecked());
      if(!previews.isChecked())ui.previews.clear();
@@ -598,15 +652,15 @@ public class Main extends Activity {
    CookieManager.getInstance().setAcceptThirdPartyCookies(tab,false);
    tab.setWebViewClient(new WebViewClient(){
      volatile String owner="",rootSite="";
-     public void onPageCommitVisible(WebView w,String url){videoFilter(w,url);}
-     public void onPageFinished(WebView w,String url){videoFilter(w,url);}
+     public void onPageCommitVisible(WebView w,String url){videoFilter(w,url);consentFilter(w,url);}
+     public void onPageFinished(WebView w,String url){videoFilter(w,url);consentFilter(w,url);}
      public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest req){return !safe(req.getUrl());}
      public void onPageStarted(WebView w,String url,android.graphics.Bitmap icon){
        if(!tabs.contains(w))return;
        ui.previews.remove(w);owner=hostOf(url);rootSite=AiSites.root(url);
        configureStorage(w,url);
-       if(w!=web){videoFilter(w,url);return;}
-       closeFind();currentHost=safe(Uri.parse(url))?Uri.parse(url).getHost().toLowerCase(Locale.ROOT):"";siteStorage(url);loginEpoch++;hidePrompt=false;shownSite="";loginRow.setVisibility(View.GONE);videoFilter(w,url);displayAddress(url);}
+       if(w!=web){videoFilter(w,url);consentFilter(w,url);return;}
+       closeFind();currentHost=safe(Uri.parse(url))?Uri.parse(url).getHost().toLowerCase(Locale.ROOT):"";siteStorage(url);loginEpoch++;hidePrompt=false;shownSite="";loginRow.setVisibility(View.GONE);videoFilter(w,url);consentFilter(w,url);displayAddress(url);}
      public void doUpdateVisitedHistory(WebView w,String url,boolean reload){if(w==web)displayAddress(url);}
      public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest req){
        Uri uri=req.getUrl();String h=uri.getHost();
@@ -631,6 +685,7 @@ public class Main extends Activity {
      }
    });
 
+   tab.setDownloadListener((url,agent,disposition,mime,length)->startDownload(url,agent,disposition,mime));
    tab.setOnLongClickListener(v->{
      WebView.HitTestResult hit=tab.getHitTestResult();
      if(hit==null||tab!=web||hit.getType()!=WebView.HitTestResult.SRC_ANCHOR_TYPE)return false;
@@ -809,10 +864,21 @@ public class Main extends Activity {
  }
  protected void onSaveInstanceState(Bundle out){
    super.onSaveInstanceState(out);
-   if(!clearing && !isFinishing() && web!=null){
+   if(!clearing && !isFinishing() && web!=null && keepSites()){
      String page=recoverable(web.getUrl());
      if(page!=null)out.putString("resumePage",page);
    }
+ }
+ String startupPage(Bundle state){
+   String page=state==null?null:(keepSites()?recoverable(state.getString("resumePage")):null);
+   if(pendingLink!=null)page=pendingLink;
+   else if(page==null && state==null && incoming(getIntent())!=null)page=incoming(getIntent());
+   if(page==null && state==null && store.getBoolean("restoreSession",false) && keepSites()){
+     String saved=recoverable(store.getString("sessionPage",""));
+     if(saved!=null)page=saved;
+   }
+   pendingLink=null;
+   return page;
  }
  public void onCreate(Bundle state){
    super.onCreate(state);store=getSharedPreferences("aegis",MODE_PRIVATE);
@@ -918,6 +984,11 @@ public class Main extends Activity {
      while((line=r.readLine())!=null)script.append(line).append('\n');
      filterScript=script.toString();
    }catch(IOException ex){youtube=false;}
+   try(BufferedReader r=new BufferedReader(new InputStreamReader(getAssets().open("consent.js"),"UTF-8"))){
+     StringBuilder script=new StringBuilder();String line;
+     while((line=r.readLine())!=null)script.append(line).append('\n');
+     consentScript=script.toString();
+   }catch(IOException ignored){}
    FrameLayout frame=new FrameLayout(this);
    browser=root;frame.addView(browser,-1,-1);
    manager=new Bookmarks(this);manager.setVisibility(View.GONE);frame.addView(manager,-1,-1);
@@ -927,13 +998,11 @@ public class Main extends Activity {
      catch(Exception ex){syncState="Pairing key unavailable";}
    }
    timer.postDelayed(poll,2000);
+   migrateStartupHome();
    Runnable begin=()->{
      if(isFinishing()||isDestroyed())return;
      ready=true;bar.setEnabled(true);
-     String page=state==null?null:recoverable(state.getString("resumePage"));
-     if(pendingLink!=null)page=pendingLink;
-     else if(state==null && incoming(getIntent())!=null)page=incoming(getIntent());
-     pendingLink=null;
+     String page=startupPage(state);
      if(page!=null)web.loadUrl(page);
      else if(store.getBoolean("startup",true))loadHome();
    };

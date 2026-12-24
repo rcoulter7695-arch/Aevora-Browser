@@ -12,7 +12,7 @@ public final class Trusted extends Activity {
  static boolean initialized;
  WebView view;
  final Set<String> blocked=new HashSet<>();
- String host,script;
+ String host,script,consent;boolean consentHide;
  boolean matches(String url){return host.equals(AiSites.host(url));}
  public void onCreate(Bundle state){
   super.onCreate(state);
@@ -20,11 +20,15 @@ public final class Trusted extends Activity {
   host=AiSites.host(getIntent().getStringExtra("origin"));
   if(host.isEmpty()){finish();return;}
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+  consentHide=getSharedPreferences("aegis",MODE_PRIVATE).getBoolean("consentHide",true);
   try(BufferedReader r=new BufferedReader(new InputStreamReader(getAssets().open("domains")));
       Scanner s=new Scanner(getAssets().open("youtube.js"),"UTF-8")){
    for(String line;(line=r.readLine())!=null;)blocked.add(line);
    script=s.useDelimiter("\\A").next();
   }catch(IOException ex){finish();return;}
+  try(Scanner s=new Scanner(getAssets().open("consent.js"),"UTF-8")){
+   consent=s.useDelimiter("\\A").next();
+  }catch(IOException ignored){consent="";}
   LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
   layout.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
   TextView title=new TextView(this);title.setText("  Saved site • https://"+host);title.setTextSize(16);title.setTextColor(0xff80e4cf);layout.addView(title);
@@ -67,6 +71,7 @@ public final class Trusted extends Activity {
    }
    public void onPageCommitVisible(WebView w,String url){
     if(matches(url)&&Main.youtubeHost(host))w.evaluateJavascript(script,null);
+    if(matches(url)&&consentHide&&!consent.isEmpty()&&w.getSettings().getJavaScriptEnabled())w.evaluateJavascript(consent,null);
    }
    public void onPageFinished(WebView w,String url){onPageCommitVisible(w,url);}
   });

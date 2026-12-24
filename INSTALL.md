@@ -1,3 +1,7 @@
+# RC14 development
+
+RC14 files are not published yet. Use RC13 until Randall approves RC14. See [RC14 guide](RC14.md), [progress log](RC14-PROGRESS.md), [test report](RC14-TEST-REPORT.md) and [Linux build guide](LINUX-BUILD.md).
+
 # RC13 testing
 
 [RC13 setup and limitations](RC13.md). Android uses a new package and begins with an empty profile. Keep earlier installations.

@@ -1,3 +1,18 @@
+# RC14 testing
+
+RC14 desktop changes applicable to Android are in the RC14 source: cosmetic cookie-consent banner hiding (`Hide common cookie consent banners`, on by default, CSS only), HTTPS downloads through Android DownloadManager with the current WebView cookie, and tab-preview cleanup under memory pressure. The version is 1.0.0-rc14, build 33, label Aevora. Android still uses System WebView; Google sign-in handoff, no user-agent spoofing and the existing privacy controls are unchanged.
+
+The startup and session correction is also in Android:
+
+- Saved homepage loads at launch. Invalid, empty or HTTP values fall back to DuckDuckGo. The Home button loads the saved homepage.
+- Ads, tracker filters, Safe Browsing, HTTPS-only navigation and certificate checks stay active for the homepage; there is no homepage filter exemption.
+- New setting `Restore previous saved-session page at launch instead of the homepage (private tabs are never saved)` (`restoreSession`, off by default). It works only with saved mode (`rememberSites`). Strict/private sessions never write or restore `sessionPage` or `resumePage`.
+- Existing RC13 and early RC14 profiles that saved `startup=false` load the saved homepage once after upgrade (`startupHomeRC14` migration), then honor later user changes.
+
+The RC14 testing APK uses `AndroidManifest-testing.xml`, package `org.aevora.rc14test`, label `Aevora RC14 Testing`, and a separate test certificate. The latest testing APK was rebuilt on 2026-12-24 with `../aevora-rc14-testing-3.jks`; it cannot update the earlier test APKs signed with `../aevora-rc14-testing.jks` or `../aevora-rc14-testing-2.jks`. It does not update existing `org.aevora.browser` installs.
+
+The signed release needs the original release keystore via `AEVORA_KEY` and `AndroidManifest.xml` with `bash make.sh`. Investigation on this host found only the test keystores outside the repository (`../aevora-rc14-testing.jks`, `../aevora-rc14-testing-2.jks`, `../aevora-rc14-testing-3.jks`). The original release key (`preview.jks` in old notes) was not found in the project, Git history, backups or user folders, and `AEVORA_KEY` is not set. Do not generate a replacement release key; obtain the original key from its offline location. The SDK folders `android-35` and `android-15` are build inputs, not included in the source archive or APK. Device testing of the new Android changes is still needed.
+
 # RC13
 
 Android now uses org.aevora.browser. See [RC13](RC13.md) before installing. The older instructions below describe earlier releases.

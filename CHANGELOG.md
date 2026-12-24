@@ -1,3 +1,14 @@
+# RC14 development
+
+- Allow essential third-party Google sign-in cookies on desktop (GSI, OAuth, sign-in and accounts.youtube.com) while keeping analytics and logging blocked. Block all cookies still takes priority. The first party must also be plain HTTPS.
+- Allow Google Identity popups that open after an async sign-in step loses the user gesture; the opener must be plain HTTPS.
+- Add Balanced, Strict and Maximum protection levels in Settings. Maximum turns JavaScript off.
+- Split torrent discovery into separate UPnP, NAT-PMP, local peer discovery and IPv6 options. Add download/upload speed limits, network interface binding, per-file selection and a speed graph.
+- Add `sync_sources.py` and `source_sync_test.py`: `desktop/` is the authoritative shared source for `win/` and `AppDir/usr/app/`.
+- Add `benchmark_torrent.py` and RC14-AUTH.md / RC14-BENCHMARK.md notes.
+- Update version metadata to 1.0.0-rc14, build 33 / versionCode 33.
+- Packages, live sign-in tests and device tests for RC14 have not all been completed. See RC14-TEST-REPORT.md.
+
 # RC13
 
 Opt-in saved sites, Android Google sign-in browser chooser, desktop Claude popup handling, additional ad break filtering and Android signing changes.

@@ -55,7 +55,7 @@ assert not consent_resource(claude,gsi)
 assert not w.guard.denies(gsi,claude,'subframe')
 for bad in ['https://accounts.google.com.example.org','http://accounts.google.com','https://accounts.google.com:8080']:
     assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=claude,origin=QUrl(bad)))
-assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://other.invalid'),origin=gsi))
+assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://other.invalid'),origin=QUrl('https://accounts.google.com/gsi/log')))
 w.prefs.setValue('rule',2)
 w.apply_settings()
 assert not w.cookie_policy(request)
@@ -64,7 +64,17 @@ w.prefs.setValue('rule',0)
 w.prefs.setValue('aiCompat',False)
 w.apply_settings()
 assert not w.cookie_policy(request)
-assert not w.cookie_policy(google_req)
+assert w.cookie_policy(google_req)
+for third in ['https://accounts.google.com/gsi/log','https://accounts.google.com:444/gsi/transform','http://accounts.google.com/gsi/transform','https://www.google-analytics.com/analytics.js','https://accounts.google.com.example.org/gsi/transform']:
+    assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://other.invalid'),origin=QUrl(third))),third
+assert w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://other.invalid'),origin=QUrl('https://accounts.google.com/o/oauth2/auth')))
+assert w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://www.youtube.com'),origin=QUrl('https://accounts.youtube.com/accounts/SetSID')))
+assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl('https://other.invalid'),origin=QUrl('https://accounts.youtube.com.evil.invalid/')))
+for bad_first in ['http://other.invalid','https://user@other.invalid','https://other.invalid:444']:
+    assert not w.cookie_policy(SimpleNamespace(thirdParty=True,firstPartyUrl=QUrl(bad_first),origin=QUrl('https://accounts.google.com/gsi/transform'))),bad_first
+assert set(PROTECTION_PRESETS)=={'Balanced','Strict','Maximum'}
+assert PROTECTION_PRESETS['Maximum']['js'] is False and PROTECTION_PRESETS['Strict']['js'] is True
+assert all(v['ads'] and v['ytfilter'] for v in PROTECTION_PRESETS.values())
 print('AI site filter scope and block-all override passed')
 
 w.show_startup()
@@ -155,7 +165,7 @@ def verify_license():
 def verify_about():
     d=app.activeModalWidget()
     labels=[label.text() for label in d.findChildren(QLabel)]
-    assert 'Created by Randall Coulter' in labels and '1.0.0 RC13' in labels
+    assert 'Created by Randall Coulter' in labels and '1.0.0 RC14' in labels
     QTimer.singleShot(50,verify_license)
     next(b for b in d.findChildren(QPushButton) if b.text()=='Copyright and licenses').click()
     d.accept()

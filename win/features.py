@@ -57,15 +57,24 @@ class Features:
             v.page().setLifecycleState(QWebEnginePage.LifecycleState.Active)
             v.used=time.monotonic()
     def freeze_tabs(self):
-        if not self.prefs.value('sleepTabs',True,type=bool):return
+        sleep=self.prefs.value('sleepTabs',True,type=bool)
+        saver=self.prefs.value('memSaver',True,type=bool)
+        if not sleep and not saver:return
         for i in range(self.tabs.count()):
             v=self.tabs.widget(i)
             p=v.page()
             if v==self.view():
                 v.used=time.monotonic()
                 continue
-            if time.monotonic()-v.used<900 or p.isLoading() or p.recentlyAudible() or getattr(p,'auth_popup',False):continue
-            if p.recommendedState()!=p.LifecycleState.Active:p.setLifecycleState(p.LifecycleState.Frozen)
+            idle=time.monotonic()-v.used
+            if p.isLoading() or p.recentlyAudible() or getattr(p,'auth_popup',False):continue
+            if saver and idle>=1800:
+                # Memory saver: discard and reload when the tab is selected again.
+                if p.recommendedState()==p.LifecycleState.Active:
+                    p.setLifecycleState(p.LifecycleState.Discarded)
+                continue
+            if not sleep or idle<900 or p.recommendedState()!=p.LifecycleState.Active:continue
+            p.setLifecycleState(p.LifecycleState.Frozen)
     def reopen(self):
         if self.closed:self.new(False).setUrl(self.closed.pop())
         else:self.statusBar().showMessage('No recently closed tabs',2500)
@@ -136,7 +145,7 @@ class Features:
         d=QDialog(self);d.setWindowTitle('Aevora Shield');d.resize(510,465)
         f=QVBoxLayout(d)
         f.addWidget(QLabel(site or 'Privacy dashboard'))
-        f.addWidget(QLabel(f'{self.count} requests blocked this session'))
+        f.addWidget(QLabel(f'{self.count} requests blocked this session across {len(self.stats)} site'+(('s') if len(self.stats)!=1 else '')))
         rows=QListWidget()
         for root,counts in sorted(self.stats.items(),key=lambda kv:kv[0]!=site):
             for host,num in sorted(counts.items(),key=lambda x:-x[1]):
