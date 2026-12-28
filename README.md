@@ -2,7 +2,9 @@
 <h1 align="center">Aevora Browser</h1>
 <p align="center"><strong>A New Era of Privacy</strong><br>Private sessions, a compact toolbar and protection you can adjust for each site.</p>
 
-**RC15 is published as a public prerelease.** All 14 Linux desktop acceptance checks and all 13 Android acceptance checks passed. The Windows installer was built and passed automated packaging checks, but it was not manually tested on Windows (waived by the owner). [RC15 release guide](RC15.md) · [RC15 test report](RC15-TEST-REPORT.md) · [RC15 release notes](RELEASE-1.0.0-rc15.md) · [RC14 guide](RC14.md) · [RC13 trusted sites guide](RC13.md)
+**RC16 is a local release candidate on branch `rc16` and is not published.** [RC16 guide](RC16.md) · [RC16 test report](RC16-TEST-REPORT.md) · [RC16 release notes](RELEASE-1.0.0-rc16.md) · [VPN guide](VPN.md) · [Printing guide](PRINTING.md) · [Password vault guide](PASSWORDS-RC16.md). The signed Android RC16 APK and manual device/printer/root-VPN checks are pending.
+
+**RC15 is the latest published public prerelease.** All 14 Linux desktop acceptance checks and all 13 Android acceptance checks passed. The Windows installer was built and passed automated packaging checks, but it was not manually tested on Windows (waived by the owner). [RC15 release guide](RC15.md) · [RC15 test report](RC15-TEST-REPORT.md) · [RC15 release notes](RELEASE-1.0.0-rc15.md) · [RC14 guide](RC14.md) · [RC13 trusted sites guide](RC13.md)
 
 <p align="center"><strong>Public prerelease · 1.0.0 RC15</strong></p>
 <p align="center">
@@ -25,6 +27,10 @@ Private sessions keep browsing data temporary. Bookmarks, settings, saved passwo
 Pin everyday bookmarks, rearrange shortcuts and keep the rest in the bookmark manager. On desktop, Aevora handles magnet links and torrent files without a separate torrent client. Regular downloads show progress in the desktop toolbar. Torrent transfers open their own window.
 
 <img src="docs/quick.png" width="540" alt="Aevora desktop Quick access editor with example bookmarks">
+
+## RC16
+
+RC16 adds password-manager PIN/local unlock with OS-backed pepper protection (PIN never the only secret), throttling, auto-lock and atomic RC15 vault migration; desktop and Android printing through the native print framework/Qt PrintSupport with preview and Save as PDF; and Proton VPN-aware, provider-independent WireGuard torrent protection in an isolated kill-switched network namespace. Proton Free P2P is always blocked, generic compatible WireGuard configs are accepted, and normal torrents require explicit Unprotected mode. The free-provider investigation found no legitimate free provider with an official free static WireGuard/OpenVPN config that permits P2P and fits the isolation model; the limitation is documented and no subscription restriction was bypassed. See [RC16.md](RC16.md), [RC16-TEST-REPORT.md](RC16-TEST-REPORT.md), [VPN.md](VPN.md), [PRINTING.md](PRINTING.md), and [PASSWORDS-RC16.md](PASSWORDS-RC16.md).
 
 ## RC15
 

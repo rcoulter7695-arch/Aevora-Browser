@@ -245,6 +245,8 @@ class BookmarkUI:
     def fill_menu(self):
         m=self.bmenu
         m.clear()
+        m.addAction('Print…\tCtrl+P',self.print_current)
+        m.addSeparator()
         m.addAction('Bookmark this tab…\tCtrl+D',self.star)
         m.addAction('Bookmark all tabs…\tCtrl+Shift+D',self.star_all)
         m.addSeparator()

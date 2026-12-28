@@ -19,6 +19,8 @@ with tempfile.TemporaryDirectory() as td:
     link=lt.make_magnet_uri(sh)
     for source in (meta,link):
         w=Transfers(None)
+        # RC16: normal torrents require explicit Unprotected mode; these low-level fixtures opt out.
+        w.vpn_controller.protected_mode=lambda:False
         w.session=make_session(True)
         h=w.start(parameters(source),td,'demo')
         w.action('Pause')

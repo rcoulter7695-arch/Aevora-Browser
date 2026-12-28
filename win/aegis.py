@@ -590,6 +590,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         """)
         QShortcut(QKeySequence('F1'),self).activated.connect(self.about)
         QShortcut(QKeySequence('Ctrl+Shift+L'),self).activated.connect(self.passwords)
+        QShortcut(QKeySequence('Ctrl+P'),self).activated.connect(self.print_current)
         self.extras(bar)
         self.navigation_init()
         self.apply_settings()
@@ -925,7 +926,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         logo=QLabel()
         logo.setPixmap(self.windowIcon().pixmap(80,80))
         layout.addWidget(logo,0,Qt.AlignmentFlag.AlignCenter)
-        for text,size,color in [('Aevora Browser',26,'#ffffff'),('A New Era of Privacy',15,'#67e2c5'),('1.0.0 RC15',13,'#67e2c5'),
+        for text,size,color in [('Aevora Browser',26,'#ffffff'),('A New Era of Privacy',15,'#67e2c5'),('1.0.0 RC16',13,'#67e2c5'),
                                 ('Created by Randall Coulter',18,'#ffffff'),('© 2026 Randall Coulter',14,'#b8cdd5')]:
             line=QLabel(text)
             line.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1033,6 +1034,11 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             self.apply_settings()
             QMessageBox.information(self,'Restore backup','Restored '+str(marks)+' new bookmarks and '+str(keys)+' settings. Existing bookmarks were kept.')
 
+    def print_current(self,view=None):
+        from printing import print_page
+        target=view or self.view()
+        if target is not None:
+            print_page(self,target)
     def passwords(self):
         from passwords import manage
         manage(self)
@@ -1575,10 +1581,12 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         tab.setUrl(QUrl('https://'+host+'/'))
 
     def new(self,load=None,profile=None,url=None):
-        v=QWebEngineView()
+        from printing import AevoraView
+        v=AevoraView(self)
         import time
         v.used=time.monotonic()
         p=Page(profile or self.profile,v)
+        p.printRequested.connect(lambda v=v: self.print_current(v))
         if profile is not None:p.trusted=profile.trusted
         p.findTextFinished.connect(lambda result:self.search_result(v,result))
         p.fullScreenRequested.connect(lambda request:self.video_full(v,request))

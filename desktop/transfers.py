@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QPushButton,QTreeWi
 
 from PyQt6.QtCore import QStorageInfo,QSettings,QStandardPaths,Qt,QPointF
 from PyQt6.QtWidgets import QComboBox,QLineEdit,QCheckBox,QDialogButtonBox
+from vpn import VpnController, VpnPanel, VpnError, WorkerSession, RemoteError
 from tempfile import TemporaryDirectory
 from collections import deque
 import sys
@@ -268,6 +269,9 @@ class Transfers(QDialog):
         buttons([('Open .torrent…',self.pick),('Paste magnet link…',self.paste),('Torrent folder…',self.configure_folder)])
         buttons([('Resume from folder…',self.resume_disk),('Clear finished',self.clear_done)])
         self.settings=QSettings('Aegis','Browser')
+        self.vpn_controller=VpnController(self,settings=self.settings)
+        self._last_vpn_state='OFF'
+        self._vpn_paused_ids=set()
         self.recall=QCheckBox('Remember partial torrent folders on this device')
         self.recall.setToolTip('Stores folder paths locally until completion. Uncheck to forget all paths. No magnet links are stored.')
         self.recall.setChecked(self.settings.value('partialRecall',False,type=bool))
@@ -322,6 +326,8 @@ class Transfers(QDialog):
         layout.addLayout(row)
         self.option_note=QLabel('Discovery and interface changes apply after all current torrents finish. Speed limits apply now.')
         layout.addWidget(self.option_note)
+        self.vpn=VpnPanel(self.vpn_controller,self)
+        layout.addWidget(self.vpn)
         self.tree=QTreeWidget()
         self.tree.setRootIsDecorated(False)
         self.tree.setHeaderLabels(['Download','Status','Progress','Speed','Time left','Upload','Seeds / peers','Ratio','Health'])
@@ -447,7 +453,7 @@ class Transfers(QDialog):
             if not folder:folder=QFileDialog.getExistingDirectory(self,'Select the existing '+torrent_prefix(p)+'… folder',QSettings('Aegis','Browser').value('torrents/folder',''))
             if not folder:return
             if QMessageBox.question(self,'Resume torrent','Recheck files and resume sharing pieces? Peers may see your IP. Incomplete pieces can be overwritten.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Yes:return
-            self.start(p,folder,p.ti.name() if p.ti else p.name or 'Resuming',resume=True)
+            self.start(p,folder,p.ti.name() if p.ti else p.name or 'Resuming',resume=True,source=source)
         except Exception as ex:QMessageBox.warning(self,'Resume failed',str(ex)[:210].replace('<','‹'))
     def panel(self):
         self.show()
@@ -469,14 +475,46 @@ class Transfers(QDialog):
             p=parameters(source)
             name=p.ti.name() if p.ti else p.name or 'Magnet download'
             size=(' • %.2f GiB'%(p.ti.total_size()/1024**3)) if p.ti else ' • size unknown'
+            protected=self.vpn_controller.protected_mode()
+            warning=('Protected mode: Aevora will connect the torrent VPN helper and run this torrent in an isolated, kill-switched network namespace before downloading. '
+                     'If protection cannot be established, the torrent will not start.' if protected else
+                     'UNPROTECTED MODE: peers can see your network IP. Aevora may upload pieces while downloading. Browser privacy settings do not hide this traffic.')
             if QMessageBox.question(self,'Start torrent?', 'Download via BitTorrent?\n'+name[:150].replace('<','‹')+size+
-                '\n\nPeers can see your network IP. Aevora may upload pieces while downloading. Browser privacy settings do not hide this traffic.\n\nSelect a parent folder next. Files stay on disk.',
+                '\n\n'+warning+'\n\nSelect a parent folder next. Files stay on disk.',
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Yes:return
             picker=FolderPicker(self,p.ti.total_size() if p.ti else 0)
-            if picker.exec():self.start(p,picker.folder,name)
+            if picker.exec():self.start(p,picker.folder,name,source=source)
         except Exception as exc:
-            QMessageBox.warning(self,'Cannot start torrent',str(exc)[:200].replace('<','‹'))
-    def start(self,p,folder,name,resume=False):
+            QMessageBox.warning(self,'Cannot start torrent',str(exc)[:300].replace('<','‹'))
+    def start(self,p,folder,name,resume=False,source=None):
+        protected=self.vpn_controller.protected_mode()
+        if protected:
+            if source is None:
+                raise VpnError('The original magnet link or .torrent file is needed for protected torrents.')
+            if self.session is not None and not getattr(self.session,'remote',False) and any(k=='peer' for k,_,_,_ in self.jobs.values()):
+                raise VpnError('Finish or cancel active unprotected torrents before enabling VPN protection.')
+            self.vpn_controller.ensure_protected(self)
+            if self.session is None or not getattr(self.session,'remote',False):
+                self.session=self.vpn_controller.open_worker_session()
+                limits=self.session_options()
+                self.session.apply_settings({'download_rate_limit':limits['download_limit']*1024,
+                                             'upload_rate_limit':limits['upload_limit']*1024})
+            p.save_path=check_partial(p,folder) if resume else mkdtemp(prefix=torrent_prefix(p),dir=folder)
+            try:
+                source_type='magnet' if isinstance(source,str) else 'torrent'
+                h=self.session.add_remote(source,source_type,p.save_path)
+            except Exception:
+                try:
+                    if not resume:Path(p.save_path).rmdir()
+                except OSError:pass
+                raise
+            self.track('peer',h,name,p.save_path)
+            self.remember_folder(p.save_path)
+            return h
+        if self.session is not None and getattr(self.session,'remote',False):
+            if any(k=='peer' for k,_,_,_ in self.jobs.values()):
+                raise VpnError('Finish or cancel active VPN-protected torrents before switching to unprotected mode.')
+            self.session=None
         p.save_path=check_partial(p,folder) if resume else mkdtemp(prefix=torrent_prefix(p),dir=folder)
         if self.session is None:self.session=make_session(**self.session_options())
         try:
@@ -536,7 +574,7 @@ class Transfers(QDialog):
     def finish(self,key,status):
         kind,h,row,folder=self.jobs[key]
         if kind=='peer':
-            self.session.remove_torrent(h)
+            if self.session is not None:self.session.remove_torrent(h)
             keyname='partialFolders/'+Path(folder).name[:23]
             if status in ('Complete','Canceled') and self.settings.value(keyname,'')==str(folder):
                 self.settings.remove(keyname)
@@ -546,7 +584,12 @@ class Transfers(QDialog):
         row.setText(3,'—')
         for column in (5,6,7,8):row.setText(column,'—')
         if status=='Complete':row.setText(2,'100%')
-        if not any(j[0]=='peer' for j in self.jobs.values()):self.session=None
+        if not any(j[0]=='peer' for j in self.jobs.values()):
+            remote=self.session is not None and getattr(self.session,'remote',False)
+            self.session=None
+            self._vpn_paused_ids.clear()
+            if remote and self.vpn_controller.auto_disconnect():
+                self.vpn_controller.disconnect()
         if kind=='web':self.indicator(status)
         if all(j[0]=='done' for j in self.jobs.values()):self.timer.stop()
     def action(self,a):
@@ -560,8 +603,43 @@ class Transfers(QDialog):
             if kind!='peer':h.cancel()
             self.finish(key,'Canceled')
         elif a=='Pause':h.pause()
-        else:h.resume()
+        else:
+            if self.session is not None and getattr(self.session,'remote',False) and self.vpn_controller.state!='PROTECTED':
+                self.option_note.setText('VPN protection is not ready. Torrents stay paused until it is restored.')
+                return
+            h.resume()
+    def _check_vpn(self):
+        self.vpn_controller.poll_status()
+        state=self.vpn_controller.state
+        remote=self.session is not None and getattr(self.session,'remote',False)
+        if remote:
+            if self._last_vpn_state=='PROTECTED' and state!='PROTECTED':
+                if state=='ERROR':
+                    for key,(kind,h,row,folder) in list(self.jobs.items()):
+                        if kind=='peer':
+                            self.finish(key,'Error')
+                            row.setToolTip(1,'VPN protection failed. Torrent stopped; partial files remain.')
+                    self.option_note.setText('VPN protection failed. Torrents stopped; partial files remain.')
+                    self.session=None
+                else:
+                    for key,(kind,h,row,folder) in list(self.jobs.items()):
+                        if kind!='peer':continue
+                        try:
+                            if not h.status().paused:
+                                h.pause()
+                                self._vpn_paused_ids.add(id(h))
+                        except Exception:pass
+                    self.option_note.setText('VPN protection is not ready. Torrents paused; they resume only after protection is restored.')
+            elif state=='PROTECTED' and self._last_vpn_state!='PROTECTED' and self._last_vpn_state in ('RECONNECTING','AUTH_FAILED','CONNECTING'):
+                for key,(kind,h,row,folder) in list(self.jobs.items()):
+                    if kind=='peer' and id(h) in self._vpn_paused_ids:
+                        try:h.resume()
+                        except Exception:pass
+                self._vpn_paused_ids.clear()
+                self.option_note.setText('VPN protection restored. Torrents resumed.')
+        self._last_vpn_state=state
     def refresh(self):
+        self._check_vpn()
         for key,(kind,h,row,folder) in list(self.jobs.items()):
             if kind=='done':continue
             try:
@@ -595,7 +673,9 @@ class Transfers(QDialog):
                 else:
                     row.setText(1,'Paused' if h.isPaused() else 'Downloading')
                     row.setText(2,'%.1f%%'%(100*h.receivedBytes()/h.totalBytes()) if h.totalBytes()>0 else '%d KiB'%(h.receivedBytes()//1024))
-            except RuntimeError:self.finish(key,'Stopped')
+            except (RuntimeError,RemoteError) as exc:
+                self.finish(key,'Stopped')
+                row.setToolTip(1,str(exc)[:180])
         handle=None
         current=self.tree.currentItem()
         if current is not None and id(current) in self.jobs and self.jobs[id(current)][0]=='peer':
@@ -609,12 +689,24 @@ class Transfers(QDialog):
             except RuntimeError:pass
         self.indicator()
     def shutdown(self):
-        if not self.timer.isActive():return True
+        remote=self.session is not None and getattr(self.session,'remote',False)
+        if not self.timer.isActive():
+            if remote and self.session is not None:
+                self.session.shutdown();self.session=None
+            if self.vpn_controller.process is not None:
+                self.vpn_controller.shutdown()
+            self.vpn.shutdown()
+            return True
         if QMessageBox.question(self.parent(),'Quit Aevora?','Stop all downloads? Partial torrent files will remain. To resume a torrent later, keep the original link or .torrent file and use Resume from folder.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return False
         self.timer.stop()
-        for kind,h,_,_ in self.jobs.values():
-            if kind=='peer':self.session.remove_torrent(h)
-            elif h:h.cancel()
+        if remote and self.session is not None:
+            self.session.shutdown()
+        else:
+            for kind,h,_,_ in self.jobs.values():
+                if kind=='peer' and self.session is not None:self.session.remove_torrent(h)
+                elif h and kind!='peer':h.cancel()
         self.jobs.clear()
         self.session=None
+        self.vpn_controller.shutdown()
+        self.vpn.shutdown()
         return True

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and verify the Aevora 1.0.0 RC15 AppImage on Linux x86_64.
+# Build and verify the Aevora 1.0.0 RC16 AppImage on Linux x86_64.
 # Target: EndeavourOS (Arch-based) or another Linux x86_64 host with glibc 2.34+.
 set -euo pipefail
 
@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 OUT_DIR="${OUT_DIR:-$ROOT/../v130}"
 WORK="${WORK:-$ROOT/.linux-build}"
-OUT="$OUT_DIR/Aevora-1.0.0-rc15-x86_64.AppImage"
+OUT="$OUT_DIR/Aevora-1.0.0-rc16-x86_64.AppImage"
 
 PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20250409/cpython-3.12.10%2B20250409-x86_64-unknown-linux-gnu-install_only.tar.gz"
 PBS_SHA="e9cf6f7da499a4400ba30ae1da8f7ef25ce97827bd8c1084717aa05438035186"
@@ -97,6 +97,10 @@ for required in \
     AppRun aegis.desktop aegis.png \
     usr/bin/python3.12 usr/lib/python3.12/os.py \
     usr/app/launch.py usr/app/aegis.py usr/app/filters.txt \
+    usr/app/printing.py usr/app/vpn.py usr/app/passwords.py \
+    usr/app/vpn/aevora-vpn-helper.py usr/app/vpn/aevora-vpn-worker.py \
+    usr/app/vpn/install-aevora-vpn.sh usr/app/vpn/uninstall-aevora-vpn.sh \
+    usr/app/pypdf/__init__.py usr/app/pypdfium2/__init__.py \
     usr/app/consent.js usr/app/youtube.js usr/app/install_linux.py \
     usr/app/PyQt6/Qt6/libexec/QtWebEngineProcess \
     usr/app/PyQt6/Qt6/plugins/platforms/libqxcb.so
@@ -105,7 +109,9 @@ do
 done
 [ -d "$WORK/verify/usr/app/adblock" ] || fail "Missing packaged module: adblock"
 ls "$WORK/verify/usr/app"/libtorrent*.so >/dev/null 2>&1 || ls "$WORK/verify/usr/app"/libtorrent/*.so >/dev/null 2>&1 || fail "Missing packaged module: libtorrent"
-cmp "$WORK/verify/usr/app/aegis.py" "$ROOT/desktop/aegis.py" || fail "Packaged aegis.py does not match desktop/aegis.py"
+for source in aegis.py printing.py vpn.py passwords.py; do
+    cmp "$WORK/verify/usr/app/$source" "$ROOT/desktop/$source" || fail "Packaged $source does not match desktop/$source"
+done
 
 echo "Running packaged offscreen self-test"
 TEST_HOME="$(mktemp -d)"

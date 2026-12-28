@@ -183,7 +183,7 @@ def verify_license():
 def verify_about():
     d=app.activeModalWidget()
     labels=[label.text() for label in d.findChildren(QLabel)]
-    assert 'Created by Randall Coulter' in labels and '1.0.0 RC15' in labels
+    assert 'Created by Randall Coulter' in labels and '1.0.0 RC16' in labels
     QTimer.singleShot(50,verify_license)
     next(b for b in d.findChildren(QPushButton) if b.text()=='Copyright and licenses').click()
     d.accept()
