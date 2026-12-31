@@ -4,7 +4,8 @@ from pathlib import Path
 from Cryptodome.Cipher import AES
 from PyQt6.QtCore import QStandardPaths,QSaveFile,QIODevice,QTimer,Qt,QLockFile,QSettings
 from PyQt6.QtWidgets import (QApplication,QDialog,QFormLayout,QLineEdit,QPushButton,
-    QLabel,QListWidget,QMessageBox,QHBoxLayout,QVBoxLayout,QComboBox)
+    QLabel,QListWidget,QMessageBox,QHBoxLayout,QVBoxLayout,QComboBox,QRadioButton,
+    QButtonGroup,QGroupBox,QGridLayout,QWidget,QSizePolicy)
 
 MAGIC=b'AEVORA-PWv2\x00'
 ITERATIONS=600000
@@ -383,7 +384,22 @@ def manage(parent,quick=None):
     d=QDialog(parent)
     d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose,True)
     d.setWindowTitle('Aevora passwords • Local only')
-    d.setMinimumWidth(430)
+    d.setMinimumWidth(440)
+    d.setStyleSheet("""
+    QDialog{background:#101d26}
+    QLabel{color:#e6f3f8;font:13px sans-serif;font-weight:normal}
+    QCheckBox,QRadioButton{color:#e6f3f8;font:13px sans-serif;spacing:6px;background:transparent}
+    QRadioButton::indicator{width:15px;height:15px;border:1px solid #9fb7c4;border-radius:8px;background:#0d1b24}
+    QRadioButton::indicator:checked{background:#67e2c5;border:3px solid #0d1b24}
+    QGroupBox{color:#67e2c5;font:bold 13px sans-serif;border:1px solid #2a4657;border-radius:7px;margin-top:9px;padding-top:9px}
+    QGroupBox::title{subcontrol-origin:margin;left:9px;padding:0 4px}
+    QPushButton{background:#203441;color:#eff8ff;padding:7px 10px;border:1px solid transparent;border-radius:6px;font:13px sans-serif}
+    QPushButton:hover{background:#325565}
+    QPushButton:disabled{color:#8aa0ae;background:#182a35}
+    QLineEdit,QComboBox{background:#203441;color:#eff8ff;padding:7px;border:1px solid #2a4657;border-radius:5px;font:13px sans-serif}
+    QLineEdit:focus{border-color:#67e2c5}
+    QListWidget{background:#142832;color:#eff8ff;border:1px solid #2a4657;border-radius:5px}
+    """)
     f=QFormLayout(d)
     def label(text):
         l=QLabel(text)
@@ -395,48 +411,80 @@ def manage(parent,quick=None):
     new=not path.exists()
     import credential_store
     pin_available=credential_store.available(path)
-    if new:
-        hint_text='Create a master password of 14–256 characters. No reset or recovery.'
-        if pin_available:hint_text+=' Or use a PIN on this device below.'
-    else:
-        existing_raw=b''
+    pin_reason=credential_store.reason(path)
+    existing_raw=b''
+    existing_pin=False
+    if not new:
         try:
             existing_raw=path.read_bytes()
             existing_pin=is_v2(existing_raw) and 'pin' in parse_v2(existing_raw)['wraps']
         except (OSError,ValueError):existing_pin=False
-        hint_text='Unlock with your master password or PIN.' if existing_pin else 'Unlock with your master password.'
+    if new:
+        if pin_available:
+            hint_text='Choose unlock protection. A 4-digit PIN is protected by the system keyring on this device.'
+        else:
+            hint_text='PIN unlock is unavailable: '+pin_reason+' A master password of 14–256 characters is required.'
+    else:
+        if existing_pin and pin_available:
+            hint_text='Unlock with your PIN or master password.'
+        elif existing_pin:
+            hint_text='PIN unlock is enabled, but the system keyring is unavailable. Use your master password instead.'
+        else:
+            hint_text='Unlock with your master password. After unlocking, you can set up a 4-digit PIN.'
         if existing_raw and not is_v2(existing_raw):
             hint_text+=' Your RC15 vault will upgrade safely after unlock.'
     hint=label(hint_text)
     if quick:label('Unlock to fill the matching account.' if quick=='fill' else 'Unlock to review and save the login typed on this page.')
+    pin_mode=None
+    password_mode=None
+    option_box=None
+    if new and pin_available:
+        option_box=QGroupBox('Unlock protection')
+        option_layout=QVBoxLayout(option_box)
+        pin_mode=QRadioButton('PIN on this device (4 digits)')
+        pin_mode.setToolTip('The vault key is wrapped with your PIN and a random 32-byte key kept in the system keyring. A copied vault cannot be brute-forced offline.')
+        password_mode=QRadioButton('Master password (14+ characters)')
+        password_mode.setToolTip('A long passphrase protects the vault without the system keyring. It is also the backup unlock if the keyring is lost.')
+        group=QButtonGroup(option_box)
+        group.addButton(pin_mode)
+        group.addButton(password_mode)
+        option_layout.addWidget(pin_mode)
+        option_layout.addWidget(password_mode)
+        pin_mode.setChecked(True)
+        f.addRow(option_box)
     def field(title,hidden=False):
         e=QLineEdit()
         if hidden:e.setEchoMode(QLineEdit.EchoMode.Password)
         f.addRow(title,e)
         return e
-    master=field('Master password',True)
-    again=field('Confirm',True) if new else None
+    master=field('PIN or unlock code' if pin_mode is not None else
+                 ('PIN or master password' if existing_pin and pin_available else 'Master password'),True)
+    if pin_mode is not None:
+        master.setPlaceholderText('4 digits (or 4–64 characters)')
+    again=field('Confirm PIN' if pin_mode is not None else 'Confirm',True) if new else None
+    if pin_mode is not None and again is not None:
+        again.setPlaceholderText('Enter the PIN again')
     remember=QCheckBox('Remember this device for Autofill')
     f.addRow(remember)
-    pin_mode=None
-    if new and pin_available:
-        pin_mode=QCheckBox('Use a PIN on this device (4+ characters)')
-        pin_mode.setToolTip('The vault key is protected with this PIN and a random key stored by the system keyring. Keep your system keyring safe.')
-        f.addRow(pin_mode)
+    if pin_mode is not None:
         def toggle_mode(checked):
             first_label=f.labelForField(master)
             second_label=f.labelForField(again)
             if checked:
                 if first_label:first_label.setText('PIN or unlock code')
                 if second_label:second_label.setText('Confirm PIN')
-                hint.setText('Use 4–64 characters, including a 4-character or 4-digit PIN. Protected by this device keyring. No recovery if the keyring is lost.')
-                master.setPlaceholderText('4+ characters or digits')
+                hint.setText('Create a 4-digit PIN or 4–64 character code. The system keyring protects it on this device. No recovery if the keyring is lost. Add a master password later as backup.')
+                master.setPlaceholderText('4 digits (or 4–64 characters)')
+                if again:again.setPlaceholderText('Enter the PIN again')
             else:
                 if first_label:first_label.setText('Master password')
-                if second_label:second_label.setText('Confirm')
-                hint.setText('Create a master password of 14–256 characters. No reset or recovery. Or use a PIN on this device below.')
-                master.setPlaceholderText('')
+                if second_label:second_label.setText('Confirm master password')
+                hint.setText('Create a master password of 14–256 characters. No reset or recovery. After unlocking, you can set up a 4-digit PIN on this device.')
+                master.setPlaceholderText('14–256 characters')
+                if again:again.setPlaceholderText('Enter the master password again')
         pin_mode.toggled.connect(toggle_mode)
+        password_mode.toggled.connect(lambda checked:toggle_mode(not checked))
+        toggle_mode(True)
     warning=label('Anyone using your unlocked device can fill saved logins.')
     forget=QPushButton('Forget this device')
     f.addRow(forget)
@@ -488,7 +536,7 @@ def manage(parent,quick=None):
 
     def show_unlocked():
         nonlocal auto_seconds
-        for e in [go,master,again,remember,warning,forget,pin_mode]:
+        for e in [go,master,again,remember,warning,forget,option_box]:
             if e is not None:
                 try:f.setRowVisible(e,False)
                 except (TypeError,AttributeError):e.hide()
@@ -654,19 +702,40 @@ def manage(parent,quick=None):
                 say(str(exc));return
             state['doc']=updated
             remember_session()
+            refresh_protection_status()
             say('Master password changed. Use the new master password next time you unlock.' if has_password else 'Master password added. Use it as backup if the PIN or system keyring is unavailable.')
 
+        protect_status=QLabel('')
+        protect_status.setWordWrap(True)
+        protect_status.setTextFormat(Qt.TextFormat.PlainText)
+        def refresh_protection_status():
+            wraps=state.get('doc',{}).get('wraps',{})
+            pin_ok=credential_store.available(path)
+            if 'pin' in wraps:
+                pin_state='enabled on this device' if pin_ok else 'enabled, but system keyring unavailable'
+            else:
+                pin_state='not set' if pin_ok else 'unavailable (no secure system keyring)'
+            pwd_state='set (backup)' if 'password' in wraps else 'not set'
+            protect_status.setText('Unlock protection: 4-digit PIN — '+pin_state+
+                                   '  •  Master password — '+pwd_state)
+            pin_button.setText('Change PIN…' if 'pin' in wraps else 'Set up 4-digit PIN…')
+            pin_button.setEnabled(pin_ok or 'pin' in wraps)
+            if not pin_ok and 'pin' not in wraps:
+                pin_button.setToolTip(credential_store.reason(path))
+            else:
+                pin_button.setToolTip('PIN unlock uses a random key in the system keyring. Saved logins stay encrypted.')
+
         def change_pin():
-            if not confirm_current():return
             if not credential_store.available(path):
-                say('PIN unlock unavailable. '+credential_store.reason(path)+' Master password protection stays active.')
+                say('PIN unlock unavailable. '+credential_store.reason(path)+' Master password protection stays active. Encryption was not weakened.')
                 return
+            if not confirm_current():return
             has_pin='pin' in state['doc']['wraps']
-            title='Change PIN unlock' if has_pin else 'Set up PIN unlock'
-            instructions=('Enter a new PIN or unlock code of 4–64 characters (4 digits are allowed). The PIN works only on this device because a random key is stored in the system keyring. Keep your master password as backup.' if has_pin else
-                          'Enter a PIN or unlock code of 4–64 characters (4 digits are allowed). It works only on this device because a random key is stored in the system keyring. Add a master password as backup if you have not already.')
+            title='Change PIN unlock' if has_pin else 'Set up 4-digit PIN unlock'
+            instructions=('Enter a new 4-digit PIN (or a 4–64 character code). The PIN works only on this device because a random key is stored in the system keyring. Saved passwords stay unchanged. Keep your master password as backup.' if has_pin else
+                          'Enter a 4-digit PIN (or a 4–64 character code). It works only on this device because a random key is stored in the system keyring. Saved passwords stay unchanged. A master password can be added as backup.')
             def validate(value):check_pin(value)
-            value=secret_dialog(title,instructions,'New PIN or unlock code','Confirm PIN',validate)
+            value=secret_dialog(title,instructions,'New 4-digit PIN','Confirm PIN',validate)
             if value is None:return
             old_pepper=state['doc']['wraps'].get('pin',{}).get('pepper_id')
             try:
@@ -681,7 +750,8 @@ def manage(parent,quick=None):
                 credential_store.delete(path,old_pepper)
             state['doc']=updated
             remember_session()
-            say('PIN unlock changed. Use the new PIN next time you unlock on this device.' if has_pin else 'PIN unlock enabled on this device. Use your PIN next time, or your master password as backup.')
+            refresh_protection_status()
+            say('PIN unlock changed. Use the new PIN next time you unlock on this device.' if has_pin else '4-digit PIN unlock enabled on this device. Use your PIN next time, or your master password as backup.')
 
         def remove_pin():
             if 'pin' not in state['doc']['wraps']:return
@@ -694,20 +764,35 @@ def manage(parent,quick=None):
             if old_pepper:credential_store.delete(path,old_pepper)
             state['doc']=updated
             remember_session()
+            refresh_protection_status()
             say('PIN unlock removed. Unlock with your master password.')
 
-        protect_row=QHBoxLayout()
-        pwd_button=QPushButton('Change master password…' if 'password' in state['doc']['wraps'] else 'Add master password…')
+        # Explicit PIN and master password controls. The PIN is wrapped by
+        # the OS keyring pepper; these actions never rewrite saved logins.
+        protect_box=QGroupBox('PIN and master password')
+        protect_layout=QVBoxLayout(protect_box)
+        status_holder=QWidget()
+        status_layout=QVBoxLayout(status_holder)
+        status_layout.setContentsMargins(0,0,0,0)
+        status_layout.addWidget(protect_status)
+        protect_layout.addWidget(status_holder)
+        button_grid=QGridLayout()
+        button_grid.setHorizontalSpacing(6)
+        button_grid.setVerticalSpacing(6)
+        pwd_button=QPushButton('Change master password…' if 'password' in state['doc']['wraps'] else 'Add master password backup…')
         pwd_button.setAutoDefault(False);pwd_button.clicked.connect(change_password)
-        pin_button=QPushButton('Change PIN…' if 'pin' in state['doc']['wraps'] else 'Set up PIN unlock…')
+        pin_button=QPushButton('Set up 4-digit PIN…')
         pin_button.setAutoDefault(False);pin_button.clicked.connect(change_pin)
-        protect_row.addWidget(pwd_button);protect_row.addWidget(pin_button)
         remove_button=None
         if 'pin' in state['doc']['wraps']:
             remove_button=QPushButton('Remove PIN')
             remove_button.setAutoDefault(False);remove_button.clicked.connect(remove_pin)
-            protect_row.addWidget(remove_button)
-        f.addRow(protect_row)
+        button_grid.addWidget(pin_button,0,0)
+        button_grid.addWidget(pwd_button,0,1)
+        if remove_button is not None:button_grid.addWidget(remove_button,1,0)
+        protect_layout.addLayout(button_grid)
+        f.addRow(protect_box)
+        refresh_protection_status()
         auto_row=QHBoxLayout()
         auto_row.addWidget(QLabel('Auto-lock'))
         auto_combo=QComboBox()
@@ -731,12 +816,16 @@ def manage(parent,quick=None):
         imp=QPushButton('Import passwords from browser CSV…')
         imp.clicked.connect(import_file)
         f.addRow(imp)
-        buttons=QHBoxLayout()
+        buttons=QGridLayout()
+        buttons.setHorizontalSpacing(6);buttons.setVerticalSpacing(6)
         def generate():
             secret.setText(''.join(secrets.choice(string.ascii_letters+string.digits+'!@#$%_-') for _ in range(24)))
             hint.setText('Generated. Save it before using it.')
-        for title,fn in [('New',lambda:(rows.setCurrentRow(-1),user.clear(),secret.clear())),('Generate',generate),('Show / hide',lambda:secret.setEchoMode(QLineEdit.EchoMode.Normal if secret.echoMode()==QLineEdit.EchoMode.Password else QLineEdit.EchoMode.Password)),('Save',save),('Delete',delete),('Fill',fill),('Lock',lock_dialog)]:
-            b=QPushButton(title);b.setAutoDefault(False);b.clicked.connect(fn);buttons.addWidget(b)
+        actions=[('New',lambda:(rows.setCurrentRow(-1),user.clear(),secret.clear())),('Generate',generate),('Show / hide',lambda:secret.setEchoMode(QLineEdit.EchoMode.Normal if secret.echoMode()==QLineEdit.EchoMode.Password else QLineEdit.EchoMode.Password)),('Save',save),('Delete',delete),('Fill',fill),('Lock',lock_dialog)]
+        for index,(title,fn) in enumerate(actions):
+            b=QPushButton(title);b.setAutoDefault(False);b.clicked.connect(fn)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+            buttons.addWidget(b,index//4,index%4)
         f.addRow(buttons)
         if quick and site and parent.view()==view and origin(view.url())==site:
             search.setText(site)

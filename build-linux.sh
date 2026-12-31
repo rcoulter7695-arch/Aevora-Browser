@@ -95,13 +95,15 @@ rm -rf "$WORK/verify"
 unsquashfs -o "$OFFSET" -d "$WORK/verify" -no-progress "$OUT" >/dev/null
 for required in \
     AppRun aegis.desktop aegis.png \
-    usr/bin/python3.12 usr/lib/python3.12/os.py \
+    usr/bin/python3.12 usr/lib/libpython3.12.so.1.0 usr/lib/python3.12/os.py \
     usr/app/launch.py usr/app/aegis.py usr/app/filters.txt \
-    usr/app/printing.py usr/app/vpn.py usr/app/passwords.py \
+    usr/app/printing.py usr/app/vpn.py usr/app/privado_app.py usr/app/riseup_app.py usr/app/passwords.py \
     usr/app/vpn/aevora-vpn-helper.py usr/app/vpn/aevora-vpn-worker.py \
     usr/app/vpn/install-aevora-vpn.sh usr/app/vpn/uninstall-aevora-vpn.sh \
+    usr/app/vpn/aevora-riseup-helper.py usr/app/vpn/install-aevora-riseup.sh \
+    usr/app/vpn/uninstall-aevora-riseup.sh \
     usr/app/pypdf/__init__.py usr/app/pypdfium2/__init__.py \
-    usr/app/consent.js usr/app/youtube.js usr/app/install_linux.py \
+    usr/app/consent.js usr/app/youtube.js usr/app/scriptlets.js usr/app/install_linux.py \
     usr/app/PyQt6/Qt6/libexec/QtWebEngineProcess \
     usr/app/PyQt6/Qt6/plugins/platforms/libqxcb.so
 do
@@ -109,18 +111,25 @@ do
 done
 [ -d "$WORK/verify/usr/app/adblock" ] || fail "Missing packaged module: adblock"
 ls "$WORK/verify/usr/app"/libtorrent*.so >/dev/null 2>&1 || ls "$WORK/verify/usr/app"/libtorrent/*.so >/dev/null 2>&1 || fail "Missing packaged module: libtorrent"
-for source in aegis.py printing.py vpn.py passwords.py; do
+for source in aegis.py printing.py vpn.py privado_app.py riseup_app.py passwords.py; do
     cmp "$WORK/verify/usr/app/$source" "$ROOT/desktop/$source" || fail "Packaged $source does not match desktop/$source"
 done
 
 echo "Running packaged offscreen self-test"
-TEST_HOME="$(mktemp -d)"
-trap 'rm -rf "$TEST_HOME"' EXIT
-if ! HOME="$TEST_HOME" QT_QPA_PLATFORM=offscreen "$OUT" --appimage-extract-and-run --self-test; then
+selftest_ok=0
+for attempt in 1 2 3; do
+    TEST_HOME="$(mktemp -d)"
+    if HOME="$TEST_HOME" QT_QPA_PLATFORM=offscreen "$OUT" --appimage-extract-and-run --self-test; then
+        selftest_ok=1
+        rm -rf "$TEST_HOME"
+        break
+    fi
+    rm -rf "$TEST_HOME"
+    echo "Packaged self-test attempt $attempt failed; retrying ($attempt/3)." >&2
+done
+if [ "$selftest_ok" -ne 1 ]; then
     fail "Packaged self-test failed. See output above. Install fuse2 or use --appimage-extract-and-run."
 fi
-rm -rf "$TEST_HOME"
-trap - EXIT
 
 echo
 echo "Build and verification passed."

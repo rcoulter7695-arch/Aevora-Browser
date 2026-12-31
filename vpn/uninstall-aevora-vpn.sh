@@ -18,6 +18,10 @@ if command -v nft >/dev/null 2>&1; then
   nft delete table inet aevora_vpn 2>/dev/null || true
 fi
 rm -rf /etc/netns/aevora-torrents /run/aevora-vpn
-rm -f /usr/local/libexec/aevora-vpn-helper /usr/local/libexec/aevora-vpn-worker.py
+rm -f /usr/local/libexec/aevora-vpn-helper
+if [ ! -x /usr/local/libexec/aevora-riseup-helper ]; then
+  rm -f /usr/local/libexec/aevora-vpn-worker.py
+  rm -rf /usr/local/libexec/aevora-worker-runtime
+fi
 rm -f -- "$0"
 echo "Aevora VPN helper and its firewall/network resources were removed."

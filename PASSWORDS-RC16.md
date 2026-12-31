@@ -1,6 +1,6 @@
 # Password vault RC16: PIN unlock, password change and migration
 
-Updated: 2026-12-28
+Updated: 2026-12-30
 
 RC16 raises the local password vault from the RC15 format (v1) to format v2
 on desktop and Android. RC15 vaults still open with the existing master
@@ -76,10 +76,20 @@ keystrokes or memory.
   in-memory simulated OS credential store.
 - `PasswordDataTest.java` passed on the JVM (Java crypto, v2 vault, import).
 - Android compilation and `android_session_test.py` passed.
+- **Desktop production UI and live keyring (2026-12-30):**
+  `rc16_acceptance_test.py` passed PIN creation, master-password backup,
+  existing-vault enable/change PIN and unavailable-keyring safety. The real
+  xcb workflow `.rc16-live/acceptance/pin_capture.py` with live GNOME Secret
+  Service (`secret-tool`) created a 4-digit PIN vault, saved a login, unlocked
+  with the PIN, rejected a wrong PIN and cleaned test data. Screenshots:
+  `.rc16-live/acceptance/screens/vault-new.png`, `pin-create-100.png`,
+  `pin-unlock-100.png`, `pin-unlocked-100.png`, `pin-unlocked-pin-100.png`.
+  The production Password dialog now clearly offers "PIN on this device
+  (4 digits)" (default when keyring works) or "Master password (14+
+  characters)", and an existing unlocked vault has a "PIN and master
+  password" group to enable/change/remove PIN without losing passwords.
 - **Not manually verified in this session:** UI-driven migration with a real
-  copied RC15 desktop profile and native GNOME Keyring/KWallet/Windows DPAPI
-  or Android Keystore PIN flows on a physical device. The code paths and
-  migration fixtures are tested, but a manual check is recommended before
-  relying on a 4-character PIN for real accounts. Keep a master password as
-  backup; losing the OS credential store/pepper makes PIN unlock impossible
-  (the master password, if set, still unlocks the vault).
+  copied RC15 desktop profile; KWallet/Windows DPAPI or Android Keystore PIN
+  flows on a physical device. Keep a master password as backup; losing the OS
+  credential store/pepper makes PIN unlock impossible (the master password, if
+  set, still unlocks the vault).

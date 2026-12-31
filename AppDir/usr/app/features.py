@@ -186,6 +186,12 @@ class Features:
         self.updating=False
         if engine is not None:
             self.guard.engine=engine
+            if hasattr(self.guard,'clear_cache'):self.guard.clear_cache()
+            try:
+                from update import load_scriptlet_rules,target
+                self.guard.scriptlet_rules=load_scriptlet_rules(target.read_text(encoding='utf8'))
+                if hasattr(self,'mount_scriptlet_script'):self.mount_scriptlet_script()
+            except Exception:pass
             self.prefs.setValue('filterTime',int(time.time()))
         self.statusBar().showMessage('New filters active' if engine is not None else 'Update failed. Previous filters retained.',8000)
     def appearance(self):

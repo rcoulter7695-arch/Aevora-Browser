@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QApplication,QMainWindow,QTabWidget,QLineEdit,
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWebEngineCore import (QWebEngineProfile,QWebEnginePage,
     QWebEngineSettings,QWebEngineUrlRequestInterceptor)
-from update import compile_rules,target
+from update import load_rules,load_scriptlet_rules,target
 
 import json
 from PyQt6.QtCore import QSettings
@@ -193,6 +193,7 @@ class Guard(QWebEngineUrlRequestInterceptor):
     blocked = pyqtSignal()
     detail=pyqtSignal(str,str)
     exceptions=frozenset()
+    DECISION_CACHE_LIMIT=8192
     def __init__(self,parent):
         super().__init__(parent)
         self.google_counts=Counter()
@@ -200,12 +201,29 @@ class Guard(QWebEngineUrlRequestInterceptor):
         self.enabled=True
         self.ai=False
         self.youtube=True
-        self.engine = compile_rules(target.read_text(encoding='utf8'))
+        self._decisions={}
+        data=target.read_text(encoding='utf8')
+        self.engine = load_rules(data)
+        try:self.scriptlet_rules=load_scriptlet_rules(data)
+        except Exception:self.scriptlet_rules=[]
+    def clear_cache(self):
+        self._decisions.clear()
     def denies(self,url,source,kind):
         if url.scheme() in ('http','ws','file','ftp'):
             return True
         if not self.enabled or url.scheme() not in ('https','wss'):
             return False
+        key=(url,source,kind,self.ai,self.youtube,self.exceptions,id(self.engine))
+        try:
+            return self._decisions[key]
+        except KeyError:
+            pass
+        result=self._decide(url,source,kind)
+        if len(self._decisions)>=self.DECISION_CACHE_LIMIT:
+            self._decisions.clear()
+        self._decisions[key]=result
+        return result
+    def _decide(self,url,source,kind):
         if source.scheme()=='https' and source.port(443)==443 and source.host() in self.exceptions:return False
         # Narrow verification compatibility: CAPTCHA and Cloudflare challenge
         # endpoints must not be broken by filter lists or tracker rules.
@@ -479,6 +497,14 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
                 self.prefs.setValue('startupWindow','Maximized')
             self.prefs.setValue('windowControls078',True)
             self.prefs.sync()
+        # RC15 and earlier profiles can keep startup=false even when the user
+        # saved a homepage. Restore the homepage default once for those
+        # profiles. Later deliberate changes are respected.
+        if not self.prefs.value('startupHomeRC16',False,type=bool):
+            if self.prefs.contains('startup'):
+                self.prefs.setValue('startup',True)
+            self.prefs.setValue('startupHomeRC16',True)
+            self.prefs.sync()
         self.exit_full=QPushButton('Exit full screen  •  F11')
         self.exit_full.clicked.connect(self.toggle_fullscreen)
         self.statusBar().addPermanentWidget(self.exit_full)
@@ -503,6 +529,11 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         else:
             self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies)
             self.profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.MemoryHttpCache)
+        # Bound the HTTP cache: reuse connections/resources without unbounded RAM.
+        try:
+            self.profile.setHttpCacheMaximumSize(64*1024*1024 if self.profile.isOffTheRecord() else 256*1024*1024)
+        except Exception:
+            pass
         self.transfers=Transfers(self)
         self.profile.downloadRequested.connect(self.transfers.download)
         self.jar=self.profile.cookieStore()
@@ -979,6 +1010,9 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.prompt.addWidget(close)
         script=Path(__file__).with_name('fill.js').read_text()
         self.login_site=''
+        self._login_probe_key=None
+        self._login_probe_at=0.0
+        import time
         def probe():
             v=self.view()
             if not v or not self.isActiveWindow() or QApplication.activeModalWidget():return
@@ -986,6 +1020,13 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             if not site or self.dismissed_login==(v,v.url().toString()) or not self.prefs.value('loginPrompts',True,type=bool):
                 self.prompt.hide()
                 return
+            # Avoid running the form probe more than once every 4 seconds
+            # while the same page stays active. URL changes probe immediately.
+            now=time.monotonic()
+            key=(v,v.url().toString())
+            if key==self._login_probe_key and now-self._login_probe_at<4.0:return
+            self._login_probe_key=key
+            self._login_probe_at=now
             epoch=self.login_epoch
             def found(ok):
                 from PyQt6 import sip
@@ -1323,6 +1364,27 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         buttons.accepted.connect(save)
         buttons.rejected.connect(d.reject)
         d.exec()
+    def mount_scriptlet_script(self):
+        from PyQt6.QtWebEngineCore import QWebEngineScript
+        from pathlib import Path
+        scripts=self.profile.scripts()
+        if hasattr(self,'scriptlet_script'):
+            scripts.remove(self.scriptlet_script)
+            del self.scriptlet_script
+        rules=getattr(self.guard,'scriptlet_rules',None)
+        if not (self.guard.enabled and self.prefs.value('ads',True,type=bool) and rules):return
+        try:
+            source=Path(__file__).with_name('scriptlets.js').read_text(encoding='utf8')
+            source+='\nAevoraScriptlets('+json.dumps(rules,ensure_ascii=False,separators=(',',':'))+');\n'
+        except Exception:return
+        script=QWebEngineScript()
+        script.setName('Aevora scriptlet filter')
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        script.setRunsOnSubFrames(True)
+        script.setSourceCode(source)
+        scripts.insert(script)
+        self.scriptlet_script=script
     def apply_settings(self):
         self.appearance()
         self.guard.exceptions=hosts(self.prefs,'unshield')
@@ -1381,6 +1443,7 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             scripts.insert(script)
             self.consent_script=script
         elif hasattr(self,'consent_script'):del self.consent_script
+        self.mount_scriptlet_script()
         attr=QWebEngineSettings.WebAttribute
         for key,flag in [('js',attr.JavascriptEnabled),('images',attr.AutoLoadImages)]:
             self.profile.settings().setAttribute(flag,self.prefs.value(key,True,type=bool))
@@ -1572,6 +1635,8 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
             watch_cookies(saved)
             saved.setHttpCacheType(QWebEngineProfile.HttpCacheType.MemoryHttpCache)
             saved.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies)
+            try:saved.setHttpCacheMaximumSize(64*1024*1024)
+            except Exception:pass
             saved.cookieStore().setCookieFilter(trust_policy(sites,rule,denied))
             saved.setUrlRequestInterceptor(self.guard)
             saved.downloadRequested.connect(self.transfers.download)
@@ -1709,6 +1774,8 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
         self.refresh_status()
         if hasattr(self,"prompt"):
             self.login_epoch+=1
+            self._login_probe_key=None
+            self._login_probe_at=0.0
             self.prompt.hide()
             self.dismissed_login=None
         if self.view():

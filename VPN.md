@@ -34,8 +34,17 @@ and are never a silent fallback.
 - **Auto-connect and auto-disconnect.** Protected torrents connect the VPN
   automatically. A user option can disconnect the VPN after the last torrent
   finishes.
+- **RiseupVPN external app (preferred free option on Linux).** Aevora detects
+  the separately installed official RiseupVPN app, provides its official
+  download page when missing, launches it with the official local control API,
+  connects automatically, verifies status and an active VPN route, pauses
+  torrents on loss, reconnects its own session and never stops a user-started
+  session. RiseupVPN's built-in Linux firewall is the OS-level kill switch;
+  the app is never bundled and no partnership is claimed. See the RiseupVPN
+  section below for platform limits, terms and the pending live test.
 - **No interference with other VPN apps.** Aevora does not stop, modify or
-  route through the Proton VPN app. Its helper only owns the fixed resources
+  route through the Proton VPN app or an independently started RiseupVPN or
+  PrivadoVPN session. Its helper only owns the fixed resources
   `aevora-torrents` netns, `aevvh0`/`aevvn0` veth pair, `aevwg0` WireGuard
   interface, `/etc/netns/aevora-torrents` DNS override, `/run/aevora-vpn`
   and nftables tables `inet aevora_vpn` (host) and `inet aevora_guard`
@@ -108,8 +117,8 @@ without bypassing plan restrictions or using untrusted public servers.
 | Provider | Free plan and official integration | Free P2P evidence | RC16 decision |
 | --- | --- | --- | --- |
 | Proton VPN | Free has no P2P; WireGuard configs are paid. | Official P2P restriction; RC15/known Proton policy. | Block Proton Free; require paid-plan confirmation for Proton configs. Generic WireGuard works for a paid P2P plan. |
-| hide.me | Official help: WireGuard is available in free apps as dynamic per-session configuration; static WireGuard and `.ovpn` configs are Premium-only. Official Linux CLI exists for account login, but it manages a dynamic tunnel/account session, not a static config for an isolated namespace. | Official help says standard servers support P2P and streaming servers do not, but does not clearly confirm free-plan P2P or a free third-party export path; independent reviews/tests report free P2P blocked. | No automatic free integration. A hide.me paid static WireGuard config is accepted by the generic importer; free dynamic app/CLI is not imported or emulated. |
-| PrivadoVPN | Official support: manual WireGuard/OpenVPN config generator is Premium-only; Free users can use WireGuard/OpenVPN only through the PrivadoVPN app. Free plan is 10 GB/month with 12 cities. | Official plan page does not confirm P2P on Free; third-party reviews report P2P works on Free servers, but there is no official free config export. | No automatic free integration. A Premium-generated static config is accepted and clearly labeled; Aevora does not extract credentials from or automate the Privado app. |
+| hide.me | Official help: WireGuard is available in free apps as dynamic per-session configuration; static WireGuard and `.ovpn` configs are Premium-only. Official Linux CLI exists for account login, but it manages a dynamic tunnel/account session, not a static config for an isolated namespace. Consumer Terms section 4 permits personal use only and forbids integrating or bundling the service in a product offered to third parties without separate written terms. | hide.me's 2026 official information says P2P is allowed on all servers; the free plan is not explicitly excluded. No live free-tier P2P test was run. | No automatic free integration. Without separate hide.me terms or a Business/Reseller agreement, the consumer Terms prevent embedding. A paid static WireGuard config is still accepted by the generic importer; free dynamic app/CLI is not imported or emulated. |
+| PrivadoVPN | Official support: manual WireGuard/OpenVPN config generator is Premium-only; Free users use the official app (Windows/Android/macOS). Windows app 4.1+ documents an official local MCP control API (localhost only, opt-in in Settings > Application). Linux has no official app (Free unsupported; Premium manual OpenVPN only). Free plan is 10 GB/month with 12 cities. | Official support article says torrents are supported and does not list P2P as Premium-only; official plan page does not explicitly confirm P2P on Free; third-party reviews report P2P works on Free servers. | No direct free config import. **Windows app control implemented** through the official local MCP API (launch, connect, verify, pause, reconnect, owned-only disconnect); Linux app method unavailable; Android not applicable (no torrent engine). No credential extraction or UI automation. Live Windows leak test pending. |
 | Windscribe | Official help: WireGuard configs are available only to paid accounts. | Official help: P2P is disabled on free servers. | Blocked for free; paid/static configs are accepted by the generic importer with a provider note. |
 | Mullvad, IVPN, AirVPN | Paid providers with official WireGuard configs. | Paid plans. | Accepted via generic WireGuard import. |
 | Other reputable providers reviewed | No verified official free WireGuard/OpenVPN config export with confirmed P2P and a supported third-party integration path was found. | Not verified. | Not used. Aevora does not use untrusted public VPN servers. |
@@ -124,22 +133,390 @@ Official sources checked:
 - https://support.privadovpn.com/kb/article/1130-how-to-generate-a-wireguard-or-openvpn-configuration-file-for-manual-setups
 - https://support.privadovpn.com/kb/article/875-what-is-the-difference-between-the-free-and-paid-vpn-plans
 - https://www.privadovpn.com/free-vpn
+- https://support.privadovpn.com/kb/article/1966-mcp-server-privadovpn (official MCP server / local HTTP control)
+- https://privadovpn.com/software/ (official downloads and Linux setup link)
+- https://support.privadovpn.com/kb/article/874-is-there-linux-support (no Linux support for Free; Premium manual setup)
+- https://support.privadovpn.com/kb/article/359-linux-openvpn-setup/ (Premium manual Linux OpenVPN)
+- https://support.privadovpn.com/kb/article/351-can-i-use-torrents-safely-and-anonymously (torrent support statement)
+- https://blog.privadovpn.com/privadovpn-windows-app-version-log (Windows 4.1.0 added MCP support)
+- https://play.google.com/store/apps/details?id=io.privado.android
 - https://windscribe.com/knowledge-base/articles/where-do-i-access-my-wireguard-configs
 - https://windscribe.com/knowledge-base/articles/does-windscribe-allow-peer-to-peer-p2p-traffic
+- https://hide.me/llms.txt
+- https://hide.me/en/legal
+- https://github.com/eventure/hide.client.linux
+- https://hide.me/en/help/hide-me-vpn-for-linux-cli-commands-and-usage/
+- https://riseup.net/provider.json
+- https://riseup.net/en/vpn/why-is-needed
+- https://riseup.net/en/tos
+- https://www.riseup.net/en/vpn/windows
+- https://dotvpn.org/about
+- https://dotvpn.org/terms
+- https://github.com/payam-foundation/dotvpn-client
+- https://github.com/payam-foundation/dotvpn-android
+- https://github.com/nning/juist
+- https://github.com/anywherelan/awl
+- https://github.com/freepn/fpnd
+- https://github.com/freelan-developers/freelan
+- https://docs.mudfish.net/v3/en/docs/mudfish-product/misc/muddog
+- https://www.vpngate.net/en/about_abuse.aspx
+- https://www.softether.org/spec
+- https://calyxos.org/news/2026/05/04/calyxos-progress-update-4/
 
 ### Result and documented limitation
 
 **No free provider currently offers an official free static WireGuard/OpenVPN
-configuration (or supported third-party API) that both permits P2P and can be
-verified for Aevora's isolated-namespace design.** The free options that
-exist are app/account-managed dynamic tunnels (hide.me, PrivadoVPN) or block
-P2P (Proton Free, Windscribe Free). Aevora therefore does **not** ship an
-automatic free VPN provider, does not bypass subscription restrictions, and
-does not use untrusted public VPN servers. Torrents remain blocked in the
-default protected mode until the user imports a valid WireGuard config from a
-provider/plan that officially permits P2P, or explicitly chooses Unprotected
-mode. Paid Proton P2P configs, hide.me/PrivadoVPN/Windscribe paid static
-configs and other compatible WireGuard providers work without code changes.
+configuration that both permits P2P and can be verified for Aevora's
+isolated-namespace design.** The free options that exist are app/account-managed
+dynamic tunnels (hide.me, PrivadoVPN) or block P2P (Proton Free, Windscribe
+Free). Aevora therefore does **not** ship an automatic free WireGuard provider,
+does not bypass subscription restrictions, and does not use untrusted public
+VPN servers. Torrents remain blocked in the default protected mode until the
+user imports a valid WireGuard config from a provider/plan that officially
+permits P2P, uses the RiseupVPN Linux app method (implemented, live test
+pending), uses the Windows PrivadoVPN app method after a successful live
+check, or explicitly chooses Unprotected mode. Paid Proton P2P configs,
+hide.me/PrivadoVPN/Windscribe paid static configs and other compatible
+WireGuard providers work without code changes. The additional requirement to
+control RiseupVPN and PrivadoVPN official installed apps is covered in the
+next two sections; neither app is bundled and no partnership is claimed.
+
+### Expanded free and community VPN review (second pass)
+
+A second review checked FreePN, Freelan, Muddog, Anywherelan, juist,
+RiseupVPN, CalyxVPN, VPN Gate, SoftEther VPN, hide.me, and additional
+open-source, nonprofit, decentralized, and community-funded services.
+
+The review found no service that meets every requirement today as a free static
+WireGuard/OpenVPN profile provider for Aevora's isolated namespace. RiseupVPN
+is instead supported as an external installed app on Linux using its official
+control interface; see the next section.
+
+- **RiseupVPN:** free, nonprofit, open-source Bitmask-based clients. The Linux
+  app has an official local web API and a built-in host firewall kill switch;
+  the Windows app has no kill switch and no Linux-style control API. RC16 uses
+  only the separately installed official Linux app, with no bundling or
+  partnership. Windows and Android detect the app and show official links but
+  fail closed for torrents.
+- **Dot VPN:** beta, 20 GB free monthly limit, first-party ads, and no
+  official third-party control API or explicit BitTorrent permission; not
+  integrated.
+- **hide.me:** P2P is allowed on its servers according to hide.me's 2026
+  official information, but consumer Terms section 4 prohibits embedding the
+  service in a third-party product. Aevora does not embed it; a paid static
+  WireGuard config remains accepted by the generic importer.
+- **Self-hosted tools only:** Freelan, Anywherelan, juist, and SoftEther VPN
+  provide software for user-owned exits. They do not provide a free exit
+  pool, and none has a built-in independent kill switch.
+- **Rejected:** FreePN, Muddog, VPN Gate, OpenRung, URnetwork, tomiNet, and
+  similar services use users or volunteers as exit nodes, lack required
+  protection, or fail privacy requirements. CalyxVPN has no verified active
+  service at this time.
+
+RC16 adds no formal partnership, no bundled VPN and no provider account. The
+preferred free option on Linux is the separately installed official RiseupVPN
+app, controlled only through its official local API; Windows/Android detect it
+and provide official links but fail closed. Existing PrivadoVPN, custom
+WireGuard, Proton safeguards and fail-closed protections remain unchanged.
+
+## RiseupVPN installed-app control (preferred free external app)
+
+RiseupVPN is the preferred free external VPN application for Aevora RC16 on
+Linux. Aevora never bundles RiseupVPN, never uses UI automation or credentials,
+and has no formal partnership with Riseup. It uses only the separately
+installed official app and its official Linux control interface.
+
+| Platform | Official RiseupVPN app and control | Aevora RC16 result |
+| --- | --- | --- |
+| **Linux** | Official package `riseup-vpn` (Arch/AUR `riseup-vpn`, Debian `riseup-vpn`, official instructions at `https://help.riseup.net/en/vpn/linux`). Official local web API (`--web-api --web-port`) with token `$TMPDIR/bitmask-token`; built-in `bitmask-root` host firewall. | **Implemented** in `desktop/riseup_app.py`, `desktop/vpn.py` and `desktop/transfers.py`: detection, official download link, automatic launch/connect/verification, reconnect, owned-only disconnect, toggleable protection, and fail-closed torrent gating. Automated tests pass with a fake local API/token/route probe; **live EndeavourOS test with a real package/network/firewall is pending owner approval and not claimed.** |
+| **Windows** | Official Windows app (`https://riseup.net/en/vpn/windows`). The official page states there is no kill switch on Windows; the token/control API is Linux-only. | Detection and official link only; **fail-closed** for torrents. Selecting it shows the limitation and does not start torrents. Use the PrivadoVPN Windows app method or explicit Unprotected mode; no UI automation was added. |
+| **Android** | Official app `se.leap.riseupvpn` (`https://riseup.net/en/vpn/android`). No documented external API/deep link for another app to connect/disconnect the VPN. | Aevora Android has no torrent engine/VPN panel. Detection/link helpers exist in `desktop/riseup_app.py`; no control code, UI automation or torrent path is added. Fail-closed by design. |
+| **macOS** | Official app exists, but RC16 targets Linux/Windows/Android. | Not supported; no control path. |
+
+### Linux app behavior in RC16
+
+- **Detection and official download link.** `desktop/riseup_app.py` checks
+  `/usr/bin/riseup-vpn`, `/usr/local/bin/riseup-vpn`, `/opt/riseup-vpn/riseup-vpn`
+  and PATH, and scans `/proc` for a running `riseup-vpn` process with its
+  `--web-api`/`--web-port` arguments. If the app is missing, Aevora shows the
+  official Linux setup page (`https://help.riseup.net/en/vpn/linux`; Arch/AUR
+  package page `https://aur.archlinux.org/packages/riseup-vpn`) and does not
+  start torrents. The Downloads VPN panel has RiseupVPN download/launch/check
+  buttons; the method is labeled "RiseupVPN app (official control, Linux —
+  preferred free)".
+- **Official control only.** Aevora launches the installed binary as
+  `riseup-vpn --web-api --web-port <random high port>`. The GUI ignores
+  `--start-vpn on` (its C++ entry point sets `SkipLaunch=true`), so Aevora
+  does not rely on that flag. It connects only to `127.0.0.1`, requires the
+  token file to be a regular user-owned file with mode `0600` and a 20–128
+  character alphanumeric token, and uses only `/vpn/status`, `/vpn/start`,
+  `/vpn/stop` and `/vpn/quit`. No UI automation, credential extraction or
+  plan bypass is used.
+- **Startup readiness.** Upstream starts its web API before the Bitmask backend
+  is fully initialized, and an early `/vpn/start` can crash the Go process.
+  Aevora first waits for RiseupVPN's own log marker (`Updating status in
+  context` in `~/.config/leap/systray.log`) after launch; if the log is
+  unavailable it allows only a short grace delay, and it never sends `/vpn/start`
+  until initialization is verified. If verification fails, torrents stay
+  paused and Aevora prompts for manual connect/Retry.
+- **Automatic launch and connection.** In Protected mode with method "RiseupVPN
+  app", starting a torrent detects the app; if it is missing, Aevora shows the
+  official link and stops. If a running app has an official API, Aevora uses
+  it. If the app is running without the API (for example started from the
+  desktop menu), Aevora cannot control or verify it, so torrents stay paused
+  and it prompts the user to quit and retry or use another method. If no API
+  app is running, Aevora checks for a conflicting active VPN route, launches
+  RiseupVPN with the API, calls `/vpn/start` when disconnected, and waits for
+  `/vpn/status` = `on` plus an active default/half-default VPN route. The user
+  may need to approve RiseupVPN's polkit/administrator prompt for its firewall.
+  Aevora does not bypass or pre-approve polkit.
+- **OS-level kill switch.** RiseupVPN's built-in Linux firewall
+  (`bitmask-root`) is the OS-level torrent kill switch. It permits only Riseup
+  gateway/local-network traffic, rejects IPv4 traffic on the default device
+  and rejects IPv6. Aevora additionally requires the API to report `on` and an
+  active VPN route before starting torrents, and runs its libtorrent session on
+  the system default route with UPnP, NAT-PMP, local peer discovery and IPv6
+  disabled (`interface=''`). Any loss of API control, `on` status or VPN route
+  pauses active torrents immediately; resume is refused while protection is not
+  verified. If RiseupVPN's helper/polkit is missing, connection/verification
+  fails closed and torrents stay paused.
+- **Automatic reconnection and optional disconnect.** RiseupVPN's own OpenVPN
+  reconnect states (`starting`/`stopping`) keep torrents paused until the API
+  reports `on` and the route is verified again. If an Aevora-launched app exits
+  or its control is lost, Aevora relaunches only that app it launched for an
+  Aevora-owned session (with backoff 5–30 s), waits for readiness and calls
+  `/vpn/start` again. A session the user started/connected independently is
+  never stopped, quit, or relaunched; Aevora tells the user to reconnect in
+  RiseupVPN. The existing "Disconnect VPN after the last torrent finishes"
+  option and shutdown disconnect apply only to Aevora-owned sessions.
+- **User enable/disable and limits.** Existing Protected/Unprotected mode
+  controls whether protection is required, and the protection-method selector
+  chooses WireGuard helper vs RiseupVPN app vs PrivadoVPN app. On Linux,
+  `riseup-app` is the default method when no WireGuard config is stored;
+  existing WireGuard configs still default to `wireguard`. Windows keeps its
+  `privado-app` default. Switching method or disabling protection stops only
+  Aevora-owned protection after confirmation and leaves a user-started RiseupVPN
+  session connected. Unprotected mode remains explicit and is never a silent
+  fallback.
+
+### RiseupVPN terms and P2P use check (2026-12-28)
+
+- Riseup's official "Why VPN is needed" page lists peer-to-peer use as a
+  supported use of RiseupVPN (`https://riseup.net/en/vpn/why-is-needed`).
+- Riseup's Terms of Service (`https://riseup.net/en/tos`) contain **no explicit
+  BitTorrent/P2P ban**, but prohibit abuse, harassment, malware, spam,
+  denial-of-service, unauthorized access and other listed activities, and state
+  that Riseup may terminate service at any time. The DMCA policy says Riseup
+  takes reasonable steps to terminate repeat infringers. No blanket permission
+  or special BitTorrent/third-party integration endorsement was found, and no
+  formal partnership exists. Users must follow Riseup's terms and applicable
+  law; do not use RiseupVPN for infringement or abuse.
+- RiseupVPN is donation-funded; uptime, speed and gateway availability are not
+  guaranteed. Aevora does not bypass limits or create accounts.
+
+### Native OpenVPN investigation for RiseupVPN
+
+The RiseupVPN/Bitmask clients use OpenVPN internally, but Riseup publishes no
+free static `.ovpn` profile for third-party clients and no Windows control API
+or Windows kill switch. Adding a native OpenVPN importer would require bundling
+or validating an OpenVPN binary and building a second privileged parser and
+credential/certificate manager, which was not justified for RC16. Aevora
+instead controls the official Linux app through its supported API and uses
+RiseupVPN's own firewall. `.ovpn` imports remain explicitly rejected; generic
+WireGuard import is unchanged.
+
+### Verification status for RiseupVPN Linux app (important)
+
+**The RiseupVPN Linux path is implemented and automated-tested, but live
+verification did not complete with a real RiseupVPN package, network and
+firewall in RC16.** On 2026-12-29 the owner-approved setup installed the
+official-source `riseup-vpn 0.25.8-2` package with `bitmask-root` on the
+EndeavourOS build host, but connection attempts failed TLS verification: the
+0.25.8 binary's bundled Riseup/LEAP CA certificate expired 2026-11-02 while
+the Riseup API and gateways now use a new LEAP Root CA (2026-11-03). Cleanup
+restored firewalld, routing and normal internet and preserved Proton VPN; see
+`RC16-TEST-REPORT.md`. `rc16_riseup_app_test.py` passes using a fake local
+HTTP API and token, fake process/route probes and an injected launcher. It
+verifies detection, official links, token safety, launch, readiness gating,
+connect/verification, manual fallback, owned-only disconnect, fail-closed
+paths, reconnect, controller defaults and Transfers session handling. It does
+not prove real firewall/leak behavior.
+
+Before relying on the Linux RiseupVPN path, perform this manual live test on
+EndeavourOS (ask the owner for approval before package installation or
+`pkexec`/networking changes):
+
+1. Install the official `riseup-vpn` package (AUR `yay -S riseup-vpn` or
+   official instructions) and confirm `riseup-vpn`, `bitmask-root`,
+   `openvpn`, `iptables`, `ip` and a polkit agent are present.
+2. In Aevora Downloads > VPN protection choose "RiseupVPN app" and Protected
+   mode; confirm detection shows installed. Start a test torrent and confirm
+   Aevora launches `riseup-vpn --web-api --web-port <port>`, waits for
+   readiness, calls `/vpn/start`, and waits for your polkit approval.
+3. Confirm `/vpn/status` is `on`, `ip route` has a Riseup `tun`/VPN route, and
+   Aevora shows PROTECTED. Check with `iptables` that RiseupVPN's firewall rules
+   exist, public IP is a Riseup gateway, and IPv6/direct traffic is blocked.
+4. While torrenting, force a disconnect/quit or kill the RiseupVPN app/Tunnel.
+   Confirm torrents pause immediately, no torrent traffic leaks outside the
+   tunnel, and resume happens only after status + VPN route are verified again.
+5. Let Aevora reconnect its owned session; then test a user-started connected
+   RiseupVPN session: confirm Aevora reuses it, never disconnects it, and
+   disabling protection/changing method/quitting Aevora leaves it connected.
+6. Test auto-disconnect on/off with an Aevora-owned session, missing app
+   download prompt, running-app-without-API prompt, and explicit Unprotected
+   mode.
+
+Record observed results in `RC16-TEST-REPORT.md` and this file before
+describing RiseupVPN protection as live-verified. Official sources checked:
+`https://help.riseup.net/en/vpn/linux`, `https://aur.archlinux.org/packages/riseup-vpn`,
+`https://riseup.net/en/vpn/windows`, `https://riseup.net/en/vpn/android`,
+`https://riseup.net/en/vpn/why-is-needed`, `https://riseup.net/en/tos`, and the
+Bitmask/RiseupVPN 0.25.8 source (`pkg/backend`, `pkg/config`, `gui/main.cpp`).
+
+## PrivadoVPN installed-app control (additional RC16 integration)
+
+The additional RC16 requirement asked to investigate controlling the official
+installed PrivadoVPN app when direct free configuration import is unavailable.
+Investigation on 2026-12-28 found:
+
+| Platform | Official PrivadoVPN app | Official third-party control | Aevora RC16 result |
+| --- | --- | --- | --- |
+| **Linux** | No official desktop app. Official support says Linux is not supported for Free accounts; Premium users get manual OpenVPN instructions only. | None. | **Not available.** Selecting the PrivadoVPN app method on Linux stops with a clear message and the official page; torrents do not start. Paid WireGuard config import remains available; OpenVPN stays unsupported. |
+| **Windows** | Official Windows x64/ARM app (`https://privadovpn.com/software/windows`). | Official local MCP server embedded in the app (support article 1966): default `http://127.0.0.1:5801/mcp`, localhost only, opt-in in Settings > Application > MCP Server (app version 4.1+). Documented tools include `vpn_connect`, `vpn_disconnect`, `vpn_get_status`, `echo`, `vpn_list_servers`, `vpn_toggle_kill_switch`, `vpn_set_protocol`. | **Implemented** in `desktop/privado_app.py`, `desktop/vpn.py` and `desktop/transfers.py` using only the official local MCP HTTP API over standard MCP JSON-RPC. No UI automation, no credential extraction, no plan bypass. Live network/leak test pending. |
+| **Android** | Official Android app `io.privado.android` (Google Play / official APK link). | No documented API or deep link for another app to connect/disconnect the VPN; only the app UI and Android's own Auto Connect/Always-on VPN settings. | **Not applicable:** Aevora Android has no torrent engine. No UI automation or control code was added; limitation documented below. |
+
+### Windows app behavior in RC16
+
+- **Detection and official download link.** `privado_app.py` checks standard
+  Windows install paths and uninstall registry keys for `PrivadoVPN.exe`. If
+  the app is missing, Aevora shows the official Windows download page and does
+  not start torrents. The Downloads VPN panel has a "PrivadoVPN download /
+  setup page…" button and an MCP port field (default 5801) for installs where
+  PrivadoVPN shows a different port in Settings > Application > MCP Server.
+- **Launch and connect.** In Protected mode with protection method "PrivadoVPN
+  app", starting a torrent probes the official local MCP server. If it is not
+  reachable, Aevora launches the installed PrivadoVPN app and waits for the
+  server. It requires the official tools `vpn_connect`, `vpn_disconnect` and
+  `vpn_get_status`. If the app is not connected, Aevora calls `vpn_connect`
+  (no city argument: current/optimal location). If the user already connected
+  PrivadoVPN independently, Aevora uses that session and records it as not
+  owned by Aevora.
+- **Verification before download.** Aevora requires `vpn_get_status` to report
+  connected and a local Windows network adapter whose name contains "Privado"
+  (or matches a reported local tunnel address) to have an active IPv4 address.
+  It binds the libtorrent session only to that adapter IPv4
+  (`listen_interfaces` and `outgoing_interfaces`); UPnP, NAT-PMP, local peer
+  discovery and IPv6 listening are forced off for that session. If status is
+  unknown/unparseable, connected is not reported, the adapter is missing, or
+  control is not reachable, the torrent does not start.
+- **Manual fallback.** If the MCP server is disabled/unreachable or automatic
+  `vpn_connect` fails, Aevora prompts with instructions to enable Settings >
+  Application > MCP Server (default port 5801) or connect manually in
+  PrivadoVPN, with Retry/Cancel. Torrents remain paused/not started until
+  status and adapter are verified. No keyboard/mouse/UI automation is used.
+- **Fail-closed monitoring, pause and reconnect.** While app protection is
+  active, Aevora polls `vpn_get_status`. On disconnect, MCP loss or a missing
+  adapter it marks protection not ready and pauses active torrents; resume is
+  refused while protection is not ready. It calls `vpn_connect` again
+  automatically with backoff (5–30 s). If the PrivadoVPN adapter IPv4 address
+  changes, active torrents are stopped to prevent traffic on a stale binding;
+  start them again after protection is stable.
+- **Ownership and optional disconnect.** Aevora calls `vpn_disconnect` only
+  when Aevora itself started the current PrivadoVPN session. A session the
+  user started independently is never disconnected by disabling protection,
+  changing method, auto-disconnect, or quitting Aevora. The existing
+  "Disconnect VPN after the last torrent finishes" option applies to
+  Aevora-owned sessions. Linux helper behavior is unchanged.
+- **User enable/disable.** Existing Protected/Unprotected mode controls whether
+  protection is required. The protection-method selector chooses WireGuard
+  helper vs PrivadoVPN app; switching method stops active protection only after
+  confirmation, and leaves a user-started PrivadoVPN session connected.
+- **P2P policy.** PrivadoVPN's official support article "Can I use torrents
+  safely and anonymously?" says the service supports torrents and does not list
+  P2P as a Premium-only feature; the official Free/Premium plan page does not
+  explicitly mention P2P. Aevora does not bypass any plan limit: the official
+  PrivadoVPN app enforces the account and plan. Follow PrivadoVPN's terms.
+
+### Verification status for Windows app control (important)
+
+**The Windows PrivadoVPN app path is implemented but has NOT been live-verified
+with a real PrivadoVPN installation, real VPN connection, or live network/leak
+test in RC16.** The build host is Linux and has no PrivadoVPN Windows app or
+account. Automated tests (`rc16_privado_app_test.py`) pass through a fake local
+MCP HTTP server, fake adapter lookup and injected launcher. They verify
+detection, official links, launch, automatic connect, manual fallback,
+ownership, fail-closed start, pause/resume, reconnect, adapter checks and
+Windows torrent session binding options. They do not prove real network
+isolation.
+
+Before relying on the Windows app path, perform this manual live test on
+Windows:
+
+1. Install the official PrivadoVPN Windows app from
+   `https://privadovpn.com/software/windows` (version 4.1+), log in, open
+   Settings > Application, enable MCP Server (port 5801), Save.
+2. In Aevora Downloads > VPN protection choose protection method "PrivadoVPN
+   app" and Protected mode. Confirm the panel shows the app as installed.
+3. Start a test torrent. Confirm Aevora launches/connects PrivadoVPN, status
+   reports connected, and a PrivadoVPN adapter is active. Record the adapter IP.
+4. While torrenting, check with Windows networking tools (for example
+   `Get-NetTCPConnection`/Resource Monitor/firewall capture) that torrent
+   connections use only the PrivadoVPN adapter address and that your public IP
+   is the PrivadoVPN server IP.
+5. Force a disconnect in PrivadoVPN or stop the app. Confirm torrents pause
+   within about one second, no torrent traffic uses the physical adapter, and
+   no real-IP peer connection occurs.
+6. Reconnect (or let Aevora call `vpn_connect`). Confirm torrents resume only
+   after status and adapter are verified.
+7. Connect PrivadoVPN manually before starting a torrent, then disable
+   protection/finish torrents/quit Aevora. Confirm Aevora does not call
+   `vpn_disconnect` and your session stays connected.
+8. Let Aevora start the connection, then finish the last torrent with
+   auto-disconnect on. Confirm Aevora disconnects it; repeat with auto-disconnect
+   off.
+9. Disable the MCP Server and/or make automatic connect fail. Confirm Aevora
+   prompts for manual connect and torrents stay paused.
+10. Force a different adapter address (for example reconnect to a server that
+    assigns a new adapter IP). Confirm torrents stop instead of using a stale
+    binding.
+
+Record the observed results in `RC16-TEST-REPORT.md` and this file before
+describing the Windows app path as verified.
+
+### Security boundary and limits of the Windows app path
+
+- Windows has no per-process Linux-style network namespace. Aevora's isolation
+  here is the libtorrent IPv4 binding to the PrivadoVPN adapter plus continuous
+  status/adapter verification, fail-closed pause/stop, and the provider app's
+  own VPN. It is not a kernel firewall kill switch like the Linux helper.
+- The browser and other apps are not controlled by Aevora. PrivadoVPN applies
+  its own system tunnel/kill-switch settings; Aevora does not change them and
+  does not claim your browser IP is hidden.
+- BitTorrent tracker hostnames are resolved by the system resolver. With a full
+  tunnel and DNS through PrivadoVPN this uses the VPN; split tunneling or custom
+  DNS could resolve outside the tunnel. The live test above is required.
+- Live DNS leak, IPv6 leak and firewall capture checks are still required.
+- The local MCP HTTP API is localhost-only per PrivadoVPN documentation; Aevora
+  enforces `127.0.0.1` and a valid port and sends no request to remote hosts.
+- The client uses the standard MCP Streamable HTTP JSON-RPC handshake
+  (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) at
+  the documented `/mcp` endpoint. The exact PrivadoVPN response fields were not
+  observed live; the status parser accepts common JSON and text forms and fails
+  closed when connected state is unknown. Verify with the live test.
+
+### Android investigation
+
+Aevora Android (`Main.java`) is a WebView browser with no BitTorrent engine and
+no torrent UI. It therefore has no torrent VPN request path. The official
+PrivadoVPN Android app (`io.privado.android`, Google Play and official APK
+links) can be launched manually or through Android's own Auto Connect/Always-on
+VPN settings, but PrivadoVPN documents no official external control API or deep
+link for another app to connect/disconnect its VPN. Aevora did not add UI
+automation, ADB/accessibility hacks or VPN credential extraction. If torrent
+support is added to Android later, the safe automatic approach would require
+an official PrivadoVPN Android control interface; otherwise Aevora must prompt
+for manual connect and keep torrents paused after verifying the Android VPN
+transport.
 
 ### OpenVPN compatibility investigation
 
@@ -174,21 +551,217 @@ All 10 checks passed on 2026-12-28. `vpn/worker_test.py` separately exercises
 the isolated libtorrent worker RPC through the local UNIX socket. The root
 helper daemon, `pkexec` approval, live firewall rules on the host and a live
 Proton paid session were **not** activated on the build host because root
-helper/firewall approval was not granted. Automated helper/controller tests
-use fake helpers; live activation, disconnect/reconnect and IPv4 forwarding
-restoration require administrator-approved manual testing.
+helper/firewall approval was not granted for the WireGuard helper. Automated
+helper/controller tests use fake helpers; live WireGuard activation,
+disconnect/reconnect and IPv4 forwarding restoration remain for manual
+administrator-approved testing.
+
+`rc16_privado_app_test.py` (2026-12-28) passed detection/link checks, MCP
+JSON/SSE/session tests, automatic launch/connect/verification, manual fallback,
+owned-only disconnect, fail-closed adapter/status/tool checks, auto-reconnect,
+adapter-change stop, controller Protected/Unprotected behavior and Transfers
+session binding/pause/resume checks using a fake local MCP server and fake
+adapter. **This is not a live Windows PrivadoVPN network or leak test**; the
+Windows app path remains unverified live (see the manual checklist above).
+
+`rc16_riseup_app_test.py` (2026-12-28) passed fake local web API/token tests
+for RiseupVPN detection and official links, token-file safety, API endpoint
+restrictions, startup readiness gating, automatic launch/connect/tunnel
+verification, manual fallback, never disconnecting a user-started session,
+fail-closed missing app/API/token/route/conflict/platform paths, automatic
+reconnect of an owned session, shutdown/auto-disconnect options, controller
+defaults and Transfers fail-closed pause/resume/session options. **This is not
+a live RiseupVPN/EndeavourOS firewall or leak test of the production isolated
+path**; that test remains pending user approval (checklist above). The legacy
+host-wide path is now retained only for these injected tests.
+
+The isolated namespace prototype in `.rc16-live/proto/` was live-tested on
+2026-12-29 with the real RiseupVPN package, OpenVPN and the libtorrent worker
+inside its own `aevora-riseup-proto` namespace: all 115 checks passed for
+tunnel routing, host isolation, DNS locking, IPv6/leak blocking, graceful
+reconnect, crash recovery (`SIGKILL` OpenVPN; daemon watchdog removed stale
+DOWN `tun0`), torrent traffic and tagged cleanup. Host `wlan0`, firewalld and
+the Proton VPN daemon stayed unchanged.
+
+### Production isolated RiseupVPN integration (2026-12-29)
+
+The prototype design is now the production Linux RiseupVPN backend.
+`desktop/vpn.py` defaults to `RiseupIsolatedController`; it does not silently
+fall back to host-wide VPN protection. New files:
+
+- `vpn/aevora-riseup-helper.py`: root helper using fixed tagged resources
+  (`aevora-riseup` netns, `aevrh0`/`aevrns0` veth, `aevora_riseup` host table,
+  `aevora_riseup_guard`, `10.213.254.1`/`10.213.254.2`, state dir
+  `/run/aevora-riseup`, control socket `/run/aevora-riseup/control.sock`).
+  It drops privileges with `enter`, hides the host systemd-resolved socket and
+  nsswitch in the namespace, validates `PKEXEC_UID`, env-file owner/mode/
+  parent, owner PID/starttime and peer UID, uses tagged cleanup and restores
+  `ip_forward`. Commands: `status`, `relay-start`, `launch-vpn`, `lock-dns`,
+  `start-worker`, `cleanup-stale-tun`, `quit`, `down` CLI.
+- `vpn/install-aevora-riseup.sh` / `uninstall-aevora-riseup.sh`: install the
+  helper and shared `/usr/local/libexec/aevora-vpn-worker.py`; uninstaller
+  keeps the shared worker when the WireGuard helper remains.
+- `desktop/riseup_app.py`: `RiseupIsolatedController` uses the helper state
+  machine and real local API relay; exposes worker socket readiness; fails
+  closed on missing helper/app/host session/API/tunnel/worker/DNS lock; has an
+  automatic recovery thread and treats worker failure as fatal `ERROR`.
+- `vpn/aevora-vpn-worker.py`: added a `rebind` RPC with `bind_address`
+  validation and peer UID check so reconnect preserves torrents when the
+  tunnel IP changes.
+- `desktop/transfers.py`: protected RiseupVPN torrents use the remote
+  `WorkerSession` when `VpnController.uses_worker_session()` is true; the
+  legacy host-wide path remains for injected tests only.
+
+`rc16_isolated_riseup_test.py` passes all 8 groups: static helper/installer
+safety; launch/API/tunnel/worker readiness; fail-closed missing helper/app/
+host session and launch/API/tunnel/worker/DNS failures; reconnect/rebind/
+helper exit; disconnect/runtime cleanup; `VpnController` default isolated and
+`worker_ready`; and `Transfers` isolated remote worker session.
+
+### Production helper installation and live test (2026-12-30)
+
+The helper installation button was exercised through the real Downloads → VPN
+settings UI with the desktop polkit prompt. The installer stages the helper,
+worker and installer in a private temporary directory, runs with an absolute
+interpreter path, captures stdout/stderr, verifies installed files and reports
+cancellation separately from execution failures (fixing the code-126 UI
+failure). Root-owned files installed:
+
+- `/usr/local/libexec/aevora-riseup-helper` — SHA-256
+  `c90d66dc6fd37b8bb0945bc7c76446ebfd909693a953819d7e88799a99af60b2`
+- `/usr/local/libexec/aevora-vpn-worker.py` — SHA-256
+  `ad8f1dedd99f4f603b63adaa709a2949f617751d2498bbf967e10328910c5de3`
+
+Helper detection reports installed. A live production test
+(`.rc16-live/acceptance/live_prod_riseup_test.py`, run `163000`) passed
+**113/113 checks** with the installed helper, `RiseupIsolatedController`, real
+RiseupVPN, OpenVPN and libtorrent worker. It found and fixed a startup race
+where RiseupVPN refused `/vpn/start` before backend initialization; `ensure()`
+now retries start with a bounded delay. Checks covered:
+
+- automatic isolated connection; VPN IPv4 `199.58.83.12` vs host baseline
+  `75.91.157.54`, DNS via tunnel, IPv6 blocked, guard table active, tunnel only
+  inside the namespace and no host tunnel/bitmask;
+- torrent worker bound to the tunnel IP with real Debian torrent traffic and
+  presented in the namespace;
+- graceful API disconnect: leak probes (IPv4, IPv6, default/external DNS,
+  tracker TCP, peer TCP, DHT UDP) blocked, worker survived, controller
+  reconnected automatically to a new tunnel IP and rebound the worker with
+  peer traffic;
+- OpenVPN `SIGKILL`: stale tunnel removed, leak probes blocked, worker
+  survived, controller reconnected automatically (`10.42.0.161`) and rebound
+  the worker with peer traffic;
+- host public IP, `wlan0` default route, firewalld and Proton VPN daemon stayed
+  unchanged throughout; cleanup removed namespace/veth/nftables/state and
+  restored `ip_forward=0` (`sha256sum -c` verified the new AppImage digest).
+
+Evidence: `.rc16-live/acceptance/riseup-live-163000/`. The legacy host-wide
+`RiseupAppController` is still tested by `rc16_riseup_app_test.py` for injected
+compatibility only.
+
+### Packaged AppImage worker-runtime fix (2026-12-30)
+
+Manual testing of the rebuilt AppImage failed with
+`RuntimeError('Worker Python runtime is missing or not executable.')`. The
+worker Python path was the user-owned, temporary AppImage mount
+`/tmp/.mount_Aevora.../usr/bin/python3.12`. It expires when Aevora closes and
+cannot be used by the root helper.
+
+The helper now installs and uses a root-owned runtime at
+`/usr/local/libexec/aevora-worker-runtime/` with `bin/python3.12`,
+`lib/libpython3.12.so.1.0`, the standard library and `app/libtorrent`. The
+helper checks root ownership, no group/world write, no symlinks and libtorrent
+before it starts the worker as the unprivileged user with `-u -I -S -B`.
+Both VPN installers install or upgrade the runtime atomically. The controller
+uses fixed installed paths and fails with a clear upgrade message when the
+runtime is missing.
+
+The final packaged AppImage (SHA-256
+`170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`) passed
+`.rc16-live/acceptance/pkg_live_test.py` with 131/131 checks in run
+`.rc16-live/acceptance/pkg-live-203414`. It verified real torrent download
+through the UI, installed-runtime worker arguments with no mount path,
+held-down full leak probes, graceful and crash reconnect, crash-down guard and
+no-route snapshot, close cleanup, runtime use after mount removal, app restart
+and protected download again, and host IP, route, firewalld and Proton VPN
+preserved. The earlier packaged UI upgrade run `.rc16-live/acceptance/pkg-live-173335`
+upgraded the old helper to an earlier helper and installed the runtime; the
+final package verified helper `c90d66dc...` against the final AppImage. An
+actual Linux reboot was not performed.
+
+### Final performance, torrent controls and YouTube readiness (2026-12-30)
+
+- **Protected benchmark:** the legal Debian 13.8.0 amd64 netinst ISO torrent
+  was tested in the same isolated RiseupVPN namespace with the real Aevora
+  worker and qBittorrent v5.3.2 (libtorrent 2.1.3.0), 3 × 30 s each
+  (`.rc16-live/bench/protected-200526`). Aevora trial medians were 16.93,
+  17.57 and 15.37 MB/s (peaks to 21.71 MB/s, 24–25 peers, worker CPU
+  3.2–3.6%, RSS 59–68 MB). qBittorrent trial medians were 14.51, 16.31 and
+  15.14 MB/s (peaks to 18.45 MB/s). The median of trial medians was
+  16.93 MB/s for Aevora vs 15.14 MB/s for qBittorrent (about 12% higher for
+  Aevora). Direct unprotected comparison: Aevora 36.38 MiB/s median vs
+  qBittorrent 35.93 MiB/s median. The free RiseupVPN gateway/tunnel is the
+  main protected-speed limit, not worker CPU or memory. The provider API
+  showed transient HTTP 502 responses and gateway retries during testing;
+  every run cleaned up (`FINAL_CLEANUP_OK True`) and preserved host routing,
+  firewalld and Proton VPN.
+- **Torrent management:** Pause, Resume, Stop and Delete are visible buttons
+  and right-click actions. Pause and Stop preserve partial downloads; Stop
+  saves the source for Resume. Delete offers torrent-only or torrent and
+  downloaded files, requires confirmation before deleting files, and refuses
+  symlinks, special files and folders outside the Aevora-created safe
+  pattern. VPN lifecycle was verified across pause, stop, resume, completion,
+  seeding and provider reconnect.
+- **Speed units:** decimal `MB/s` with two decimals and `KB/s` for very low
+  speeds are used consistently in the transfer table, speed graph and
+  summaries.
+- **RiseupVPN recovery/helper robustness:** Aevora no longer stops/restarts
+  RiseupVPN while it reports `on` before a slow tunnel is ready. The helper
+  now returns an already-running worker bound to the current tunnel instead
+  of spawning duplicate workers. Final installed helper SHA-256
+  `c90d66dc6fd37b8bb0945bc7c76446ebfd909693a953819d7e88799a99af60b2` and
+  worker `ad8f1dedd99f4f603b63adaa709a2949f617751d2498bbf967e10328910c5de3`
+  match the final AppImage. Final packaged AppImage passed 131/131 live checks
+  in `.rc16-live/acceptance/pkg-live-203414`; packaged homepage checks passed
+  9/9 in `.rc16-live/acceptance/homepage-live-203644`.
+- **Limits:** actual Linux reboot was not performed; signed-in YouTube ads
+  were not tested because no account/cookies were available; Windows,
+  Android and Source.zip artifacts were not rebuilt for these final
+  corrections; RC15 was not overwritten and RC16 was not published.
+
+## External-app control safety gates
+
+Aevora does not require a formal partnership and does not bundle RiseupVPN or
+PrivadoVPN. External-app methods are accepted only when they use an official
+API, CLI or control interface; do not use UI automation, credential extraction
+or plan bypass; fail closed when the app/status/tunnel cannot be verified; do
+not stop or disconnect a user-started session; and document platform limits and
+provider terms. Bundling any app would require separate review and permission.
 
 ## Limits and manual checks
 
-- Linux only for protected torrents in RC16. Windows installer includes the
-  VPN UI module but protected mode is blocked on Windows with a clear message
-  ("Torrent VPN protection is Linux-only in RC16"); Unprotected mode is the
-  explicit alternative.
+- Linux protected torrents use either the preferred separately installed
+  RiseupVPN isolated namespace helper (installed through the UI and live-tested
+  2026-12-30, 113/113 checks) or the isolated WireGuard helper (root approval
+  needed). Windows protected torrents use the installed PrivadoVPN app through
+  its official local MCP control; this Windows path is implemented but **not
+  live-verified** with real network/leak tests (see checklist above). Windows
+  RiseupVPN has no kill switch and fails closed. Windows users can instead use
+  explicit Unprotected mode. Android has no torrent engine. Linux has no
+  official PrivadoVPN app, so that app method is unavailable there.
 - Aevora cannot verify a provider account's plan; provider servers enforce
   it. The Proton paid checkbox is a user confirmation, not an account check.
+  Aevora does not bypass PrivadoVPN Free/Premium limits or RiseupVPN limits;
+  the official apps enforce their own service terms.
 - The helper needs `wireguard-tools`, `iproute2` and `nftables` on the host.
   Root helper installation and firewall changes require user approval.
-- No free-provider automatic setup; no OpenVPN; no live free-provider test.
+  RiseupVPN needs its official package and polkit approval for its firewall.
+- No free-provider WireGuard config auto-setup; no native OpenVPN support.
+  The production RiseupVPN isolated path is live-tested on this host, but the
+  Windows PrivadoVPN live network/leak test remains pending. No formal
+  partnership exists and neither provider bundles or endorses Aevora;
+  RiseupVPN is controlled only through its official local API after the user
+  installs it.
 - The helper allows only the endpoint IP resolved at activation; if a provider
   rotates the endpoint address, protection reconnects and re-resolves only
   through the helper's fixed flow. DNS changes require stopping/restarting.

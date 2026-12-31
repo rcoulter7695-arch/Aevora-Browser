@@ -23,6 +23,9 @@ def js(view,script):
 # All documents are in-memory fixtures. No remote video requests.
 fixture="""<div id="movie_player" class="html5-video-player">
 <video id="clip"></video>
+<div class="ytp-ad-player-overlay" id="ad-overlay"><div class="ytp-ad-player-overlay-layout" id="ad-layout">
+<button class="ytp-ad-skip-button-modern" id="ad-skip" disabled onclick="window.bad=true">Skip Ad</button>
+</div></div>
 <div class="ytp-skip-ad-button-container">
 <button hidden onclick="window.bad=true">Hidden</button>
 <button disabled onclick="window.bad=true">Disabled</button>
@@ -38,6 +41,15 @@ for host,enabled in [('www.youtube.com',True),('m.youtube.com',True),('www.youtu
     js(v,'movie_player.classList.add("ad-showing")')
     QTest.qWait(400)
     assert js(v,'!bad && window.skipped===%s && clip.muted===%s'%(int(enabled),str(enabled).lower())),host
+    # The ad player overlay and Skip Ad control must stay visible. A previous
+    # cosmetic rule hid the overlay and removed the user's skip control.
+    assert js(v,'getComputedStyle(document.getElementById("ad-overlay")).display!=="none"'),host
+    assert js(v,'getComputedStyle(document.getElementById("ad-layout")).display!=="none"'),host
+    assert js(v,'getComputedStyle(document.getElementById("ad-skip")).visibility==="visible"'),host
+    if enabled:
+        assert js(v,'clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="1"'),host
+    else:
+        assert js(v,'!clip.hasAttribute("data-aegis-ad")'),host
     js(v,"document.querySelector('.ytp-skip-ad-button-container').remove();movie_player.insertAdjacentHTML('beforeend','<button class=ytp-skip-ad-button-mobile onclick=window.skipped++>Next</button>')")
     QTest.qWait(200)
     assert js(v,'!bad && skipped==='+str(2*int(enabled))),host

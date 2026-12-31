@@ -12,13 +12,20 @@ unprotected torrents are available only after an explicit opt-in.
 import base64, ipaddress, json, os, re, secrets, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 from types import SimpleNamespace
-from PyQt6.QtCore import QObject, QSettings, QTimer, Qt, pyqtSignal
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
-    QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget)
+from PyQt6.QtCore import QObject, QPoint, QRect, QSettings, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLayout, QMessageBox, QPushButton, QSizePolicy, QSpinBox,
+    QVBoxLayout, QWidget)
+from privado_app import (PrivadoAppController, PrivadoAppError, detect_privado_app,
+    official_download_url, PRIVADO_DOWNLOAD_URLS, PRIVADO_REQUIRED_TOOLS)
+from riseup_app import (RiseupAppController, RiseupIsolatedController, RiseupAppError,
+    detect_riseup_app, official_download_url as riseup_download_url, RISEUP_DOWNLOAD_URLS,
+    RISEUP_ISOLATED_HELPER, WORKER_RUNTIME_DIR, WORKER_PYTHON_INSTALLED, WORKER_APP_DIR)
 
 MAX_CONFIG = 65536
 HELPER_INSTALLED = '/usr/local/libexec/aevora-vpn-helper'
 WORKER_INSTALLED = '/usr/local/libexec/aevora-vpn-worker.py'
+WORKER_RUNTIME_INSTALLED = WORKER_RUNTIME_DIR
 HELPER_RULES_MESSAGE = (
     'Aevora will ask for administrator authorization to start the installed VPN helper.\n\n'
     'While torrent protection is active, the helper will:\n'
@@ -649,17 +656,28 @@ class VpnController(QObject):
 
     def __init__(self, parent=None, store=None, settings=None, confirm=None,
                  launch=None, helper_path=None, worker_script=None, app_dir=None,
-                 start_timeout=35.0, privilege_prefix=None):
+                 worker_python=None, start_timeout=35.0, privilege_prefix=None, platform=None,
+                 privado_app=None, riseup_app=None, prompt=None):
         super().__init__(parent)
         self.settings = settings or QSettings('Aegis', 'Browser')
         self.manager = VpnConfigManager(store, self.settings)
         self.helper_path = helper_path or HELPER_INSTALLED
         self.worker_script = worker_script or WORKER_INSTALLED
-        self.app_dir = app_dir or _find_app_dir()
+        self.worker_python = worker_python or WORKER_PYTHON_INSTALLED
+        self.app_dir = app_dir or WORKER_APP_DIR
         self.start_timeout = start_timeout
         self.confirm_callback = confirm
         self.launch_callback = launch
         self.privilege_prefix = ['pkexec'] if privilege_prefix is None else list(privilege_prefix)
+        self.platform = platform or ('windows' if os.name == 'nt' else
+                                     ('macos' if sys.platform == 'darwin' else 'linux'))
+        self.prompt_callback = prompt
+        self.privado = privado_app if privado_app is not None else PrivadoAppController(
+            self.settings, platform=self.platform)
+        self.riseup = riseup_app if riseup_app is not None else RiseupIsolatedController(
+            self.settings, platform=self.platform, worker_script=self.worker_script,
+            worker_python=self.worker_python, app_dir=self.app_dir)
+        self.active_backend = None
         self.process = None
         self.runtime_dir = None
         self.control_socket = None
@@ -670,6 +688,105 @@ class VpnController(QObject):
         self._approved = False
         self._lost_ids = []
 
+    def backend(self):
+        value = self.settings.value('vpn/backend', '', type=str) or ''
+        if value in ('wireguard', 'privado-app', 'riseup-app'):
+            return value
+        if self.platform == 'linux':
+            try:
+                if self.manager.load_text():
+                    return 'wireguard'
+            except Exception:
+                pass
+            return 'riseup-app'
+        return 'privado-app' if self.platform == 'windows' else 'wireguard'
+
+    def set_backend(self, value):
+        if value not in ('wireguard', 'privado-app', 'riseup-app'):
+            return False
+        self.settings.setValue('vpn/backend', value)
+        self.settings.sync()
+        return True
+
+    def app_adapter_ip(self):
+        if self.active_backend != 'privado-app':
+            return ''
+        info = self.privado.adapter_info or {}
+        return info.get('ip', '')
+
+    def _pump_events(self):
+        try:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app is not None:
+                app.processEvents()
+        except Exception:
+            pass
+
+    def _prompt_riseup(self, kind, message, parent=None):
+        if self.prompt_callback is not None:
+            return bool(self.prompt_callback(kind, message))
+        if kind == 'download':
+            box = QMessageBox(parent or self.parent(), 'RiseupVPN app required', message)
+            open_btn = box.addButton('Open official download page', QMessageBox.ButtonRole.AcceptRole)
+            box.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                info = self.riseup.detect()
+                url = info.get('download_url') or riseup_download_url(self.platform)
+                try:
+                    from PyQt6.QtGui import QDesktopServices
+                    from PyQt6.QtCore import QUrl
+                    QDesktopServices.openUrl(QUrl(url))
+                except Exception:
+                    pass
+            return False
+        while True:
+            box = QMessageBox(parent or self.parent(), 'RiseupVPN protection', message)
+            retry_btn = box.addButton('Retry', QMessageBox.ButtonRole.AcceptRole)
+            launch_btn = box.addButton('Open RiseupVPN', QMessageBox.ButtonRole.ActionRole)
+            box.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is retry_btn:
+                return True
+            if clicked is launch_btn:
+                self.riseup.launch()
+                continue
+            return False
+
+    def _prompt_privado(self, kind, message, parent=None):
+        if self.prompt_callback is not None:
+            return bool(self.prompt_callback(kind, message))
+        if kind == 'download':
+            box = QMessageBox(parent or self.parent(), 'PrivadoVPN app required', message)
+            open_btn = box.addButton('Open official download page', QMessageBox.ButtonRole.AcceptRole)
+            box.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                info = self.privado.detect()
+                url = info.get('download_url') or official_download_url(self.platform)
+                try:
+                    from PyQt6.QtGui import QDesktopServices
+                    from PyQt6.QtCore import QUrl
+                    QDesktopServices.openUrl(QUrl(url))
+                except Exception:
+                    pass
+            return False
+        while True:
+            box = QMessageBox(parent or self.parent(), 'PrivadoVPN protection', message)
+            retry_btn = box.addButton('Retry', QMessageBox.ButtonRole.AcceptRole)
+            launch_btn = box.addButton('Open PrivadoVPN', QMessageBox.ButtonRole.ActionRole)
+            box.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is retry_btn:
+                return True
+            if clicked is launch_btn:
+                self.privado.launch()
+                continue
+            return False
+
     def protected_mode(self):
         return not self.settings.value('vpn/unprotected', False, type=bool)
 
@@ -677,15 +794,32 @@ class VpnController(QObject):
         return self.settings.value('vpn/autoDisconnect', True, type=bool)
 
     def helper_installed(self):
-        return Path(self.helper_path).is_file() and os.access(self.helper_path, os.X_OK) and Path(self.worker_script).is_file()
+        if not (Path(self.helper_path).is_file() and os.access(self.helper_path, os.X_OK)):
+            return False
+        if not Path(self.worker_script).is_file():
+            return False
+        if not (Path(self.worker_python).is_file() and os.access(self.worker_python, os.X_OK)):
+            return False
+        return (Path(self.app_dir) / 'libtorrent').is_dir()
 
     def install_script(self):
+        return self._find_vpn_script('install-aevora-vpn.sh')
+
+    def _find_vpn_script(self, name):
         here = Path(__file__).resolve().parent
-        for candidate in (here / 'vpn' / 'install-aevora-vpn.sh',
-                          here.parent / 'vpn' / 'install-aevora-vpn.sh'):
+        for candidate in (here / 'vpn' / name,
+                          here.parent / 'vpn' / name):
             if candidate.is_file():
                 return candidate
         return None
+
+    def riseup_helper_installed(self):
+        getter = getattr(self.riseup, 'helper_installed', None)
+        return bool(getter()) if callable(getter) else True
+
+    def uses_worker_session(self):
+        return (self.active_backend == 'riseup-app' and
+                bool(getattr(self.riseup, 'isolated', False)))
 
     def _set_state(self, state, message, status=None):
         changed = state != self.state or message != self.message
@@ -704,20 +838,173 @@ class VpnController(QObject):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
+    def _helper_install_error(self, parent, title, text):
+        box = QMessageBox(parent)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(text)
+        box.exec()
+
+    def _stage_worker_runtime(self, stage):
+        """Copy the packaged Python 3.12 and libtorrent runtime into the stage.
+
+        Root must never use the temporary AppImage mount or a user-writable
+        Python runtime. The staged copy is installed root-owned and checked by
+        the helper before any worker starts.
+        """
+        source_py = Path(sys.executable).resolve()
+        runtime_root = source_py.parent.parent
+        app_source = Path(_find_app_dir())
+        needed = [source_py,
+                  runtime_root / 'lib' / 'libpython3.12.so.1.0',
+                  runtime_root / 'lib' / 'python3.12' / 'os.py']
+        missing = [str(item) for item in needed if not item.is_file()]
+        if missing:
+            raise RuntimeError('This build does not contain the Python 3.12 worker runtime. '
+                               'Use the packaged AppImage. Missing: ' + ', '.join(missing))
+        so_files = list((app_source / 'libtorrent').glob('*.so'))
+        if not so_files:
+            raise RuntimeError('The packaged libtorrent shared library is missing.')
+        dest = stage / 'aevora-worker-runtime'
+        (dest / 'bin').mkdir(parents=True)
+        (dest / 'lib').mkdir()
+        (dest / 'app').mkdir()
+        shutil.copy2(source_py, dest / 'bin' / 'python3.12')
+        os.chmod(dest / 'bin' / 'python3.12', 0o755)
+        shutil.copyfile(runtime_root / 'lib' / 'libpython3.12.so.1.0',
+                        dest / 'lib' / 'libpython3.12.so.1.0')
+        shutil.copytree(runtime_root / 'lib' / 'python3.12', dest / 'lib' / 'python3.12',
+                        symlinks=False, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(app_source / 'libtorrent', dest / 'app' / 'libtorrent',
+                        symlinks=False, ignore=shutil.ignore_patterns('__pycache__'))
+        return dest
+
+    def _run_helper_installer(self, parent, title, script_name, required_files,
+                              expected_files, success_text):
+        """Run an installer as root through pkexec with staged files.
+
+        AppImage mounts are owned by the desktop user and root cannot reliably
+        traverse them. The script and helper files are copied to a short-lived
+        world-readable folder in /tmp before pkexec starts /usr/bin/bash. Output
+        is captured so cancellation is separated from execution failures.
+        """
+        if self.platform != 'linux':
+            self._helper_install_error(parent, title,
+                'The isolated VPN helper is Linux-only. No helper was installed.')
+            return False
+        script = self._find_vpn_script(script_name)
+        if script is None or not script.is_file():
+            self._helper_install_error(parent, title,
+                'The VPN helper installer is not available in this build.')
+            return False
+        here = script.parent
+        missing = [name for name in required_files if not (here / name).is_file()]
+        if missing:
+            self._helper_install_error(parent, title,
+                'The installer is incomplete in this build. Missing: ' + ', '.join(missing) + '.')
+            return False
+        pkexec = shutil.which('pkexec') or ('/usr/bin/pkexec' if Path('/usr/bin/pkexec').is_file() else '')
+        bash = shutil.which('bash') or ('/bin/bash' if Path('/bin/bash').is_file() else '')
+        if not pkexec or not os.access(pkexec, os.X_OK):
+            self._helper_install_error(parent, title,
+                'Administrator helper pkexec was not found. Install polkit and pkexec, then try again. '
+                'No files were changed.')
+            return False
+        if not bash or not os.access(bash, os.X_OK):
+            self._helper_install_error(parent, title,
+                'The shell interpreter /bin/bash was not found. No files were changed.')
+            return False
+        stage = None
+        try:
+            stage = Path(tempfile.mkdtemp(prefix='aevora-install-'))
+            os.chmod(stage, 0o755)
+            for name in [script_name] + list(required_files):
+                src = here / name
+                dst = stage / name
+                shutil.copyfile(src, dst)
+                os.chmod(dst, 0o755 if name.endswith('.sh') or name.endswith('.py') else 0o644)
+            try:
+                self._stage_worker_runtime(stage)
+            except Exception as exc:
+                self._helper_install_error(parent, title,
+                    'The worker runtime could not be staged for installation: ' + str(exc)[:240] +
+                    ' No files were changed.')
+                return False
+            try:
+                result = subprocess.run([pkexec, bash, str(stage / script_name)],
+                                        cwd=str(stage), capture_output=True, text=True,
+                                        timeout=300)
+            except subprocess.TimeoutExpired:
+                self._helper_install_error(parent, title,
+                    'Helper installation timed out after 5 minutes. The authorization prompt or '
+                    'installer may still be open. No protection was started.')
+                return False
+            except OSError as exc:
+                self._helper_install_error(parent, title,
+                    'Helper installation could not start: %s. No files were changed.' % str(exc)[:180])
+                return False
+            out = (result.stdout or '').strip()
+            err = (result.stderr or '').strip()
+            detail = '\n'.join(item for item in (out, err) if item)[-900:]
+            lower_err = err.lower()
+            if result.returncode == 0:
+                absent = [path for path in expected_files if not Path(path).is_file()]
+                if absent:
+                    self._helper_install_error(parent, title,
+                        'The installer finished, but these files are missing: ' + ', '.join(absent) +
+                        '. The helper was not verified. ' + ('\n\n' + detail if detail else ''))
+                    return False
+                box = QMessageBox(parent)
+                box.setWindowTitle(title)
+                box.setIcon(QMessageBox.Icon.Information)
+                box.setTextFormat(Qt.TextFormat.PlainText)
+                box.setText(success_text)
+                box.exec()
+                return True
+            if result.returncode in (126, 127) and (
+                    not err or any(word in lower_err for word in (
+                        'not authorized', 'dismissed', 'cancel', 'authentication',
+                        'polkit', 'too many'))) and not out:
+                self._helper_install_error(parent, title,
+                    'Administrator authorization was cancelled or denied (pkexec code %d). '
+                    'No helper was installed and no firewall rules were added.\n\n'
+                    'If you approved the prompt, check that a polkit authentication agent is '
+                    'running for this desktop session.' % result.returncode)
+                return False
+            if result.returncode in (126, 127):
+                reason = ('The installer command could not be executed' if result.returncode == 127
+                          else 'The installer could not execute as administrator')
+                self._helper_install_error(parent, title,
+                    reason + ' (code %d). No protection was started.\n\n%s' %
+                    (result.returncode, detail or 'No output was captured.'))
+                return False
+            self._helper_install_error(parent, title,
+                'Helper installation failed (code %d). No protection was started.\n\n%s' %
+                (result.returncode, detail or 'No output was captured.'))
+            return False
+        finally:
+            if stage is not None:
+                shutil.rmtree(stage, ignore_errors=True)
+
     def install_helper(self, parent=None):
-        if os.name == 'nt':
-            QMessageBox.information(parent, 'VPN helper',
-                'Torrent VPN protection uses a Linux WireGuard network-namespace helper in RC16. '
-                'Windows users can still use explicit Unprotected mode; no helper was installed.')
+        if self.platform != 'linux':
+            self._helper_install_error(parent, 'VPN helper',
+                'The isolated WireGuard network-namespace helper is Linux-only. On Linux use the '
+                'preferred RiseupVPN app method, a WireGuard config, or explicit Unprotected mode. '
+                'On Windows use the PrivadoVPN app method (official local control) or explicit '
+                'Unprotected mode; no helper was installed.')
             return False
         script = self.install_script()
         if script is None or not self.helper_installed() and not script.is_file():
-            QMessageBox.warning(parent, 'VPN helper', 'The VPN helper installer is not available in this build.')
+            self._helper_install_error(parent, 'VPN helper',
+                'The VPN helper installer is not available in this build.')
             return False
-        text = ('Install the Aevora VPN helper?\n\n'
-                'This copies two root-owned files to /usr/local/libexec:\n'
+        text = ('Install or upgrade the Aevora VPN helper?\n\n'
+                'This copies root-owned files to /usr/local/libexec:\n'
                 '• aevora-vpn-helper (network setup, firewall and teardown)\n'
-                '• aevora-vpn-worker.py (torrent worker)\n\n'
+                '• aevora-vpn-worker.py (torrent worker)\n'
+                '• aevora-worker-runtime (Python 3.12 and libtorrent, about 260 MB)\n\n'
                 'No firewall rules are added during installation. You will be asked '
                 'for administrator authorization. Removal: run '
                 'sudo /usr/local/libexec/aevora-vpn-uninstall.sh\n\n'
@@ -730,16 +1017,50 @@ class VpnController(QObject):
                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
         if not ok:
             return False
-        try:
-            result = subprocess.run(['pkexec', 'bash', str(script)], timeout=300)
-        except Exception as exc:
-            QMessageBox.warning(parent, 'VPN helper', 'Helper installation failed: ' + str(exc)[:180])
+        return self._run_helper_installer(
+            parent, 'VPN helper', 'install-aevora-vpn.sh',
+            ['aevora-vpn-helper.py', 'aevora-vpn-worker.py', 'uninstall-aevora-vpn.sh'],
+            [HELPER_INSTALLED, WORKER_INSTALLED, WORKER_PYTHON_INSTALLED,
+             WORKER_RUNTIME_DIR + '/lib/libpython3.12.so.1.0',
+             WORKER_RUNTIME_DIR + '/lib/python3.12/os.py'],
+            'The VPN helper was installed or upgraded.\n\nNo firewall rules were added. Start a protected '
+            'torrent to use the isolated VPN helper.')
+
+    def install_riseup_helper(self, parent=None):
+        if self.platform != 'linux':
+            self._helper_install_error(parent, 'Riseup helper',
+                'The isolated RiseupVPN helper is Linux-only. No helper was installed.')
             return False
-        if result.returncode != 0:
-            QMessageBox.warning(parent, 'VPN helper', 'Helper installation did not finish (code %d).' % result.returncode)
+        script = self._find_vpn_script('install-aevora-riseup.sh')
+        if script is None:
+            self._helper_install_error(parent, 'Riseup helper',
+                'The isolated RiseupVPN helper installer is not available in this build.')
             return False
-        QMessageBox.information(parent, 'VPN helper', 'The VPN helper was installed.')
-        return True
+        text = ('Install or upgrade the Aevora isolated RiseupVPN helper?\n\n'
+                'This copies root-owned files to /usr/local/libexec:\n'
+                '• aevora-riseup-helper (isolated namespace, firewall and teardown)\n'
+                '• aevora-vpn-worker.py (torrent worker)\n'
+                '• aevora-worker-runtime (Python 3.12 and libtorrent, about 260 MB)\n\n'
+                'No firewall rules are added during installation. You will be asked '
+                'for administrator authorization. Removal: run '
+                'sudo /usr/local/libexec/aevora-riseup-uninstall.sh\n\n'
+                'The official RiseupVPN app and Proton VPN app are not modified.')
+        if self.confirm_callback is not None:
+            ok = bool(self.confirm_callback(text))
+        else:
+            ok = QMessageBox.question(parent, 'Install Riseup helper?', text,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+        if not ok:
+            return False
+        return self._run_helper_installer(
+            parent, 'Riseup helper', 'install-aevora-riseup.sh',
+            ['aevora-riseup-helper.py', 'aevora-vpn-worker.py', 'uninstall-aevora-riseup.sh'],
+            [RISEUP_ISOLATED_HELPER, WORKER_INSTALLED, WORKER_PYTHON_INSTALLED,
+             WORKER_RUNTIME_DIR + '/lib/libpython3.12.so.1.0',
+             WORKER_RUNTIME_DIR + '/lib/python3.12/os.py'],
+            'The isolated RiseupVPN helper was installed or upgraded.\n\nNo firewall rules were added. '
+            'Protected torrents will start RiseupVPN inside the isolated namespace.')
 
     def _check_config_plan(self):
         text = self.manager.load_text()
@@ -773,7 +1094,30 @@ class VpnController(QObject):
         finally:
             sock.close()
 
+    def _poll_app_status(self):
+        if self.active_backend == 'riseup-app':
+            res = self.riseup.poll_status()
+        elif self.active_backend == 'privado-app':
+            res = self.privado.poll_status()
+        else:
+            return self.state
+        state = res.get('state', 'ERROR')
+        status = dict(res)
+        status['state'] = state
+        if 'worker_ready' in res:
+            status['worker_ready'] = bool(res.get('worker_ready')) and state == 'PROTECTED'
+        else:
+            status['worker_ready'] = False
+        if 'worker_socket' in res:
+            self.worker_socket = res.get('worker_socket') or ''
+        self.status = status
+        self._set_state(state, res.get('message', ''), status)
+        return self.state
+
     def poll_status(self):
+        if (self.active_backend in ('privado-app', 'riseup-app') or
+                (self.process is None and self.backend() in ('privado-app', 'riseup-app'))):
+            return self._poll_app_status()
         if self.process is None:
             if self.state != 'OFF':
                 self._set_state('OFF', 'VPN protection is off.')
@@ -800,20 +1144,117 @@ class VpnController(QObject):
         self._set_state(response.get('state', 'ERROR'), response.get('message', ''), response)
         return self.state
 
+    def _ensure_app_protected(self, parent=None):
+        info = self.privado.detect(force=True)
+        if not info.get('app_supported'):
+            message = info.get('note') or 'PrivadoVPN app protection is not available on this platform.'
+            if info.get('download_url'):
+                message += ' Official page: ' + info['download_url']
+            self.active_backend = None
+            self._set_state('ERROR', message)
+            raise VpnError(message + ' Torrents were not started.')
+        if not info.get('installed'):
+            message = ('PrivadoVPN app is not installed. Download it from the official page: %s. '
+                       'Torrents were not started.' % info.get('download_url',
+                       PRIVADO_DOWNLOAD_URLS['windows']))
+            self._prompt_privado('download', message, parent)
+            self.active_backend = None
+            self._set_state('ERROR', message)
+            raise VpnError(message)
+        if self.active_backend == 'privado-app' and self.state == 'PROTECTED':
+            res = self.privado.poll_status()
+            if res.get('state') == 'PROTECTED' and res.get('adapter_ip'):
+                self.status = dict(res)
+                self.status['state'] = 'PROTECTED'
+                self.status['worker_ready'] = False
+                self._set_state('PROTECTED', res.get('message', ''), self.status)
+                return 'PROTECTED'
+        self._set_state('CONNECTING', 'Launching PrivadoVPN and verifying its official connection…')
+        try:
+            res = self.privado.ensure(
+                prompt=lambda kind, message: self._prompt_privado(kind, message, parent),
+                pump=self._pump_events)
+        except PrivadoAppError as exc:
+            message = str(exc)
+            if getattr(exc, 'download_needed', False):
+                self._prompt_privado('download', message, parent)
+            self.active_backend = None
+            self._set_state('ERROR', message)
+            raise VpnError(message)
+        self.active_backend = 'privado-app'
+        self.status = dict(res)
+        self.status['state'] = 'PROTECTED'
+        self.status['worker_ready'] = False
+        self._set_state('PROTECTED', res.get('message', 'PrivadoVPN app protection is active.'), self.status)
+        return 'PROTECTED'
+
+    def _ensure_riseup_protected(self, parent=None):
+        info = self.riseup.detect(force=True)
+        if not info.get('app_supported'):
+            message = info.get('note') or 'RiseupVPN app protection is not available on this platform.'
+            if info.get('download_url'):
+                message += ' Official page: ' + info['download_url']
+            self.active_backend = None
+            self._set_state('ERROR', message)
+            raise VpnError(message + ' Torrents were not started.')
+        if not info.get('installed'):
+            message = ('RiseupVPN app is not installed. Download it from the official page: %s. '
+                       'Torrents were not started.' % info.get('download_url',
+                       RISEUP_DOWNLOAD_URLS['linux']))
+            self._prompt_riseup('download', message, parent)
+            self.active_backend = None
+            self._set_state('ERROR', message)
+            raise VpnError(message)
+        if self.active_backend == 'riseup-app' and self.state == 'PROTECTED':
+            res = self.riseup.poll_status()
+            if res.get('state') == 'PROTECTED':
+                self.status = dict(res)
+                self.status['state'] = 'PROTECTED'
+                self.status['worker_ready'] = bool(res.get('worker_ready', False))
+                if res.get('worker_socket'):
+                    self.worker_socket = res['worker_socket']
+                self._set_state('PROTECTED', res.get('message', ''), self.status)
+                return 'PROTECTED'
+        self._set_state('CONNECTING', 'Launching RiseupVPN and verifying its official connection…')
+        try:
+            res = self.riseup.ensure(
+                prompt=lambda kind, message: self._prompt_riseup(kind, message, parent),
+                pump=self._pump_events)
+        except RiseupAppError as exc:
+            message = str(exc)
+            if getattr(exc, 'download_needed', False):
+                self._prompt_riseup('download', message, parent)
+            self.active_backend = None
+            self._set_state('ERROR', message)
+            raise VpnError(message)
+        self.active_backend = 'riseup-app'
+        self.status = dict(res)
+        self.status['state'] = 'PROTECTED'
+        self.status['worker_ready'] = bool(res.get('worker_ready', False))
+        if res.get('worker_socket'):
+            self.worker_socket = res['worker_socket']
+        self._set_state('PROTECTED', res.get('message', 'RiseupVPN app protection is active.'), self.status)
+        return 'PROTECTED'
+
     def ensure_protected(self, parent=None, wait=True):
         if not self.protected_mode():
             return 'UNPROTECTED'
+        if self.backend() == 'privado-app':
+            return self._ensure_app_protected(parent)
+        if self.backend() == 'riseup-app':
+            return self._ensure_riseup_protected(parent)
         text, summary = self._check_config_plan()
-        if os.name == 'nt':
-            raise VpnError('Torrent VPN protection currently requires the Linux WireGuard helper. '
-                           'Torrents were not started. Finish or cancel active torrents, then choose '
-                           'explicit Unprotected mode if you want normal torrent downloads on Windows.')
+        if self.platform == 'windows':
+            raise VpnError('The isolated WireGuard helper is Linux-only. On Windows choose the '
+                           'PrivadoVPN app protection method, or finish/cancel active torrents and '
+                           'choose explicit Unprotected mode. Torrents were not started.')
         if self.process is not None and self.process.poll() is None:
             if self.poll_status() == 'PROTECTED' and self.worker_socket and os.path.exists(self.worker_socket):
                 return 'PROTECTED'
         if not self.helper_installed():
-            raise VpnError('The VPN helper is not installed. Open Downloads → VPN protection and choose '
-                           '"Install VPN helper…". Torrents will not start without protection.')
+            raise VpnError('The VPN helper or its installed worker runtime is not installed or is incomplete. '
+                           'Open Downloads → VPN protection and choose "Install VPN helper…" to '
+                           'install or upgrade it. Torrents will not start without protection.')
         if not self._approved:
             if not self._confirm(parent):
                 raise VpnError('VPN activation was not approved. Torrents were not started.')
@@ -844,6 +1285,7 @@ class VpnController(QObject):
 
     def _start_helper(self, text):
         self._cleanup_runtime()
+        self.active_backend = 'wireguard'
         base = os.environ.get('XDG_RUNTIME_DIR')
         if not base or not os.path.isdir(base):
             base = tempfile.gettempdir()
@@ -858,7 +1300,7 @@ class VpnController(QObject):
         args = [self.helper_path, 'daemon',
                 '--uid', str(os.getuid()), '--gid', str(os.getgid()),
                 '--config-file', str(config_file), '--socket', self.control_socket,
-                '--worker-socket', self.worker_socket, '--worker-python', sys.executable,
+                '--worker-socket', self.worker_socket, '--worker-python', self.worker_python,
                 '--worker-script', self.worker_script, '--app-dir', self.app_dir,
                 '--client-pid', str(os.getpid()), '--client-start', _proc_starttime(os.getpid())]
         self._set_state('CONNECTING', 'Waiting for VPN helper authorization and handshake.')
@@ -880,7 +1322,40 @@ class VpnController(QObject):
             raise VpnError('VPN worker socket is not ready.')
         return WorkerSession(self.worker_socket)
 
+    def _disconnect_app(self, app_quit=False, auto_disconnect=True):
+        use_riseup = (self.active_backend == 'riseup-app' or
+                      (self.active_backend is None and
+                       (self.riseup.is_active() or self.riseup.is_owned()) and
+                       not (self.privado.is_active() or self.privado.is_owned())))
+        if use_riseup:
+            result = self.riseup.disconnect(app_quit=app_quit, auto_disconnect=auto_disconnect)
+            label = 'RiseupVPN'
+        else:
+            result = self.privado.disconnect(app_quit=app_quit, auto_disconnect=auto_disconnect)
+            label = 'PrivadoVPN'
+        self.active_backend = None
+        self.process = None
+        self.worker_socket = None
+        self.status = {}
+        message = 'VPN protection is off.'
+        if isinstance(result, dict):
+            if result.get('left_user_session'):
+                message = ('VPN protection is off. %s was connected by you and was left connected.' % label)
+            elif result.get('owned') and result.get('disconnected'):
+                message = ('VPN protection is off. Aevora disconnected the %s session it started.' % label)
+            elif result.get('owned') and result.get('message'):
+                message = 'VPN protection is off. ' + result['message']
+            elif result.get('owned') and app_quit and not auto_disconnect:
+                message = ('VPN protection is off. The %s session started by Aevora was left '
+                           'connected because automatic disconnect is off.' % label)
+        self._set_state('OFF', message)
+
     def disconnect(self):
+        if (self.active_backend in ('privado-app', 'riseup-app') or
+                (self.process is None and
+                 (self.privado.is_active() or self.riseup.is_active() or self.riseup.is_owned()))):
+            self._disconnect_app()
+            return
         if self.control_socket:
             try:
                 self._status_request('down')
@@ -899,6 +1374,7 @@ class VpnController(QObject):
             except Exception:
                 pass
         self._cleanup_runtime()
+        self.active_backend = None
         self.worker_socket = None
         self.status = {}
         self._set_state('OFF', 'VPN protection is off.')
@@ -913,67 +1389,254 @@ class VpnController(QObject):
         self.control_socket = None
 
     def shutdown(self):
-        self.disconnect()
+        if (self.active_backend in ('privado-app', 'riseup-app') or
+                self.privado.is_active() or self.privado.is_owned() or
+                self.riseup.is_active() or self.riseup.is_owned()):
+            self._disconnect_app(app_quit=True, auto_disconnect=self.auto_disconnect())
+        else:
+            self.disconnect()
+
+
+class FlowLayout(QLayout):
+    """Wrap child widgets onto new rows when the width is too small."""
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do_layout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do_layout(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize(0, 0)
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        return size + QSize(margins.left() + margins.right(),
+                            margins.top() + margins.bottom())
+
+    def _do_layout(self, rect, test_only):
+        margins = self.contentsMargins()
+        left, top = rect.x() + margins.left(), rect.y() + margins.top()
+        right, bottom = margins.right(), margins.bottom()
+        available = max(0, rect.width() - margins.left() - margins.right())
+        x, y, line_height, spacing = left, top, 0, self.spacing()
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            hint = item.sizeHint()
+            if x + hint.width() > left + available and line_height > 0:
+                x = left
+                y += line_height + spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + spacing
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + bottom
 
 
 class VpnPanel(QGroupBox):
+    summary_changed = pyqtSignal(str, str)
+
+    def _section(self, title):
+        box = QGroupBox(title)
+        box.setObjectName('vpnSection')
+        box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(7)
+        return box, layout
+
+    def _button_row(self, buttons):
+        holder = QWidget()
+        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        row = FlowLayout(holder, spacing=6)
+        for button in buttons:
+            button.setAutoDefault(False)
+            button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            row.addWidget(button)
+        return holder
+
     def __init__(self, controller, parent=None):
         super().__init__('Torrent VPN protection', parent)
         self.controller = controller
+        self.setObjectName('vpnPanel')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setStyleSheet("""
+        QGroupBox#vpnPanel{background:#101d26;color:#67e2c5;font:bold 14px sans-serif;border:none;margin-top:12px;padding-top:8px}
+        QGroupBox#vpnPanel::title{subcontrol-origin:margin;left:0;padding:0 0 6px 0}
+        QLabel{color:#e6f3f8;font:13px sans-serif;font-weight:normal}
+        QCheckBox{color:#e6f3f8;font:13px sans-serif;spacing:6px}
+        QGroupBox#vpnSection{color:#67e2c5;font:bold 13px sans-serif;border:1px solid #2a4657;border-radius:7px;margin-top:9px;padding-top:9px;background:#142832}
+        QGroupBox#vpnSection::title{subcontrol-origin:margin;left:9px;padding:0 4px;background:#142832}
+        QPushButton{background:#203441;color:#eff8ff;padding:7px 10px;border:1px solid transparent;border-radius:6px;font:13px sans-serif}
+        QPushButton:hover{background:#325565}
+        QComboBox,QSpinBox{background:#203441;color:#eff8ff;padding:5px;border:1px solid #2a4657;border-radius:5px;font:13px sans-serif}
+        QComboBox QAbstractItemView{background:#203441;color:#eff8ff;selection-background-color:#325565}
+        """)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
+        self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.status_label)
-        row = QHBoxLayout()
-        row.addWidget(QLabel('Torrent mode'))
+
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        grid.addWidget(QLabel('Torrent mode'), 0, 0)
         self.mode = QComboBox()
-        self.mode.addItem('Protected — VPN required (recommended)', True)
-        self.mode.addItem('Unprotected — explicit, uses normal IP', False)
+        self.mode.addItem('Protected (VPN required)', True)
+        self.mode.addItem('Unprotected (uses normal IP)', False)
+        self.mode.setToolTip('Protected requires verified VPN protection before any torrent starts. '
+                             'Unprotected exposes your normal IP and needs explicit confirmation.')
         self.mode.setCurrentIndex(0 if controller.protected_mode() else 1)
         self.mode.currentIndexChanged.connect(self.mode_changed)
-        row.addWidget(self.mode, 1)
-        layout.addLayout(row)
+        self.mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mode.setMinimumContentsLength(12)
+        grid.addWidget(self.mode, 0, 1)
+        grid.addWidget(QLabel('Protection method'), 1, 0)
+        self.backend_combo = QComboBox()
+        self.backend_combo.addItem('RiseupVPN app (isolated, Linux — free)', 'riseup-app')
+        self.backend_combo.addItem('WireGuard config + isolated helper (Linux)', 'wireguard')
+        self.backend_combo.addItem('PrivadoVPN app (official control, Windows)', 'privado-app')
+        self.backend_combo.setToolTip('RiseupVPN runs in an isolated network namespace on Linux. '
+                                      'WireGuard uses an imported validated config. '
+                                      'PrivadoVPN uses its official local control API on Windows.')
+        self.backend_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.backend_combo.setMinimumContentsLength(12)
+        backend_index = self.backend_combo.findData(controller.backend())
+        self.backend_combo.setCurrentIndex(backend_index if backend_index >= 0 else 0)
+        self.backend_combo.currentIndexChanged.connect(self.backend_changed)
+        grid.addWidget(self.backend_combo, 1, 1)
+        layout.addLayout(grid)
+
+        self.install_button = QPushButton('Install VPN helper…')
+        self.install_button.setAutoDefault(False)
+        self.install_button.clicked.connect(self.install_helper)
+        self.install_button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        layout.addWidget(self.install_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # WireGuard provider section ---------------------------------------
+        self.wireguard_group, wg_layout = self._section('WireGuard config')
         self.config_label = QLabel()
         self.config_label.setWordWrap(True)
-        layout.addWidget(self.config_label)
-        buttons = QHBoxLayout()
-        self.import_button = QPushButton('Import WireGuard config…')
-        self.import_button.clicked.connect(self.import_config)
-        self.remove_button = QPushButton('Remove config')
-        self.remove_button.clicked.connect(self.remove_config)
-        self.install_button = QPushButton('Install VPN helper…')
-        self.install_button.clicked.connect(self.install_helper)
-        buttons.addWidget(self.import_button)
-        buttons.addWidget(self.remove_button)
-        buttons.addWidget(self.install_button)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
+        self.config_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        wg_layout.addWidget(self.config_label)
         self.proton_confirm = QCheckBox('My Proton plan permits P2P (Plus/Unlimited)')
         self.proton_confirm.setToolTip('Proton Free does not permit P2P. Aevora cannot verify your Proton subscription; '
                                       'confirm only for a paid P2P-capable plan. Proton servers still enforce your plan.')
         self.proton_confirm.toggled.connect(self.proton_toggled)
-        layout.addWidget(self.proton_confirm)
+        wg_layout.addWidget(self.proton_confirm)
+        self.import_button = QPushButton('Import WireGuard config…')
+        self.import_button.clicked.connect(self.import_config)
+        self.remove_button = QPushButton('Remove config')
+        self.remove_button.clicked.connect(self.remove_config)
+        wg_layout.addWidget(self._button_row([self.import_button, self.remove_button]))
+        layout.addWidget(self.wireguard_group)
+
+        # PrivadoVPN provider section --------------------------------------
+        self.privado_group, privado_layout = self._section('PrivadoVPN settings')
+        self.privado_label = QLabel()
+        self.privado_label.setWordWrap(True)
+        self.privado_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        privado_layout.addWidget(self.privado_label)
+        self.privado_download = QPushButton('PrivadoVPN download / setup page…')
+        self.privado_download.clicked.connect(self.open_privado_download)
+        self.privado_launch = QPushButton('Launch PrivadoVPN')
+        self.privado_launch.clicked.connect(self.launch_privado)
+        self.privado_check = QPushButton('Check PrivadoVPN')
+        self.privado_check.clicked.connect(self.check_privado)
+        privado_layout.addWidget(self._button_row([self.privado_download, self.privado_launch, self.privado_check]))
+        port_row = QGridLayout()
+        port_row.setColumnStretch(2, 1)
+        self.privado_port_label = QLabel('MCP port')
+        port_row.addWidget(self.privado_port_label, 0, 0)
+        self.privado_port = QSpinBox()
+        self.privado_port.setRange(1, 65535)
+        self.privado_port.setValue(controller.privado.port())
+        self.privado_port.setToolTip('Official PrivadoVPN local MCP server port (default 5801; '
+                                     'see PrivadoVPN Settings > Application > MCP Server).')
+        self.privado_port.valueChanged.connect(self.privado_port_changed)
+        port_row.addWidget(self.privado_port, 0, 1)
+        port_row.setColumnStretch(1, 0)
+        self.privado_port_note = QLabel('Official local control server. Used only with PrivadoVPN.')
+        self.privado_port_note.setWordWrap(True)
+        port_row.addWidget(self.privado_port_note, 0, 2)
+        privado_layout.addLayout(port_row)
+        layout.addWidget(self.privado_group)
+
+        # RiseupVPN provider section ---------------------------------------
+        self.riseup_group, riseup_layout = self._section('RiseupVPN settings')
+        self.riseup_label = QLabel()
+        self.riseup_label.setWordWrap(True)
+        self.riseup_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        riseup_layout.addWidget(self.riseup_label)
+        self.riseup_download = QPushButton('RiseupVPN download / setup page…')
+        self.riseup_download.clicked.connect(self.open_riseup_download)
+        self.riseup_launch = QPushButton('Launch RiseupVPN')
+        self.riseup_launch.clicked.connect(self.launch_riseup)
+        self.riseup_check = QPushButton('Check RiseupVPN')
+        self.riseup_check.clicked.connect(self.check_riseup)
+        riseup_layout.addWidget(self._button_row([self.riseup_download, self.riseup_launch, self.riseup_check]))
+        layout.addWidget(self.riseup_group)
+
         self.auto_disconnect = QCheckBox('Disconnect VPN after the last torrent finishes')
         self.auto_disconnect.setChecked(controller.auto_disconnect())
         self.auto_disconnect.toggled.connect(self.auto_toggled)
         layout.addWidget(self.auto_disconnect)
+
         env = detect_proton_environment()
+        self.note_group, note_layout = self._section('How protection works')
         self.note = QLabel(
-            ('Torrent VPN protection is Linux-only in RC16; on this platform choose explicit Unprotected mode for torrents. ' if os.name == 'nt' else '')
-            + ('Proton VPN app detected (left untouched). Proton Free does not allow P2P/torrents; '
-             'paid P2P plans can use a compatible WireGuard config. ' if env['installed'] else '')
-            + 'Provider-independent: validated WireGuard configs from Proton (paid P2P), hide.me, '
-            'PrivadoVPN, Mullvad, IVPN, AirVPN and other compatible providers are accepted. '
-            'Free-plan review (2026-12-28): Proton Free blocks P2P; hide.me Free uses app-only dynamic '
-            'WireGuard and static configs are Premium (free P2P reported blocked); PrivadoVPN manual '
-            'configs are Premium-only and free P2P is not officially confirmed; Windscribe Free blocks P2P. '
-            'No free provider currently offers an official free WireGuard config with confirmed P2P, so '
-            'Aevora does not bundle one. OpenVPN is not supported in RC16 (see VPN.md). '
-            'PreUp/PostUp hooks and arbitrary commands are rejected. Torrents run in a separate '
-            'worker inside a kill-switched network namespace; IPv6 is disabled there. '
-            'The browser is not routed through the VPN.')
+            ('Windows controls the installed PrivadoVPN app through its official local MCP server. ' if os.name == 'nt' else '')
+            + ('Proton VPN app detected (left untouched). Proton Free does not allow P2P; paid P2P plans can use a WireGuard config. ' if env['installed'] else '')
+            + 'On Linux, RiseupVPN runs inside a separate network namespace with its own nftables kill switch and tunnel-bound torrent worker. The host route and host firewall do not change. Torrents start only after the tunnel and worker are verified. There is no silent host-wide fallback. '
+            'Validated WireGuard configs (Proton paid P2P, hide.me, PrivadoVPN, Mullvad, IVPN, AirVPN and others) run in a kill-switched worker. '
+            'Aevora does not bundle RiseupVPN, read credentials or control your browser VPN. PreUp/PostUp hooks and arbitrary commands are rejected. See VPN.md.')
         self.note.setWordWrap(True)
-        layout.addWidget(self.note)
+        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        note_layout.addWidget(self.note)
+        layout.addWidget(self.note_group)
+
         self.controller.state_changed.connect(self.refresh)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -1013,10 +1676,97 @@ class VpnPanel(QGroupBox):
             self.proton_confirm.blockSignals(True)
             self.proton_confirm.setChecked(c.manager.default_proton_confirmed())
             self.proton_confirm.blockSignals(False)
+        backend = c.backend()
+        combo_index = self.backend_combo.findData(backend)
+        if combo_index >= 0 and self.backend_combo.currentIndex() != combo_index:
+            self.backend_combo.blockSignals(True)
+            self.backend_combo.setCurrentIndex(combo_index)
+            self.backend_combo.blockSignals(False)
+        is_privado = backend == 'privado-app'
+        is_riseup = backend == 'riseup-app'
+        is_app = is_privado or is_riseup
+        self.import_button.setVisible(not is_app)
+        self.remove_button.setVisible(not is_app)
         installed = c.helper_installed()
-        self.install_button.setVisible(not installed)
-        self.install_button.setEnabled(not installed)
-        self.proton_confirm.setVisible(proton)
+        riseup_installed = c.riseup_helper_installed()
+        if is_riseup:
+            self.install_button.setText('Install Riseup helper…')
+            self.install_button.setVisible(not riseup_installed and c.platform == 'linux')
+            self.install_button.setEnabled(not riseup_installed and c.platform == 'linux')
+        else:
+            self.install_button.setText('Install VPN helper…')
+            self.install_button.setVisible(not installed and not is_app)
+            self.install_button.setEnabled(not installed and not is_app)
+        self.proton_confirm.setVisible(proton and not is_app)
+        self.wireguard_group.setVisible(not is_app)
+        self.privado_group.setVisible(is_privado)
+        self.riseup_group.setVisible(is_riseup)
+        if is_privado:
+            self.config_label.setVisible(False)
+            info = c.privado.detect()
+            if not info.get('app_supported'):
+                text = 'PrivadoVPN app protection is not available on this platform. ' + info.get('note', '')
+            elif info.get('installed'):
+                text = ('PrivadoVPN app: installed at %s. %s' % (info.get('path', ''), info.get('note', '')))
+            else:
+                text = ('PrivadoVPN app: not installed. %s Official page: %s' %
+                        (info.get('note', ''), info.get('download_url', '')))
+            text += (' Not yet live-verified in this build: confirm the VPN IP and adapter after connecting.')
+            self.privado_label.setText(text)
+            self.privado_label.setVisible(True)
+            self.privado_download.setVisible(True)
+            self.privado_launch.setVisible(bool(info.get('installed')))
+            self.privado_launch.setEnabled(bool(info.get('installed')))
+            self.privado_check.setVisible(True)
+            self.privado_port_label.setVisible(True)
+            self.privado_port_note.setVisible(True)
+            self.privado_port.setVisible(True)
+            self.privado_port.setEnabled(c.active_backend != 'privado-app')
+        else:
+            self.privado_label.setVisible(False)
+            self.privado_download.setVisible(False)
+            self.privado_launch.setVisible(False)
+            self.privado_check.setVisible(False)
+            self.privado_port_label.setVisible(False)
+            self.privado_port_note.setVisible(False)
+            self.privado_port.setVisible(False)
+        if is_riseup:
+            self.config_label.setVisible(False)
+            info = c.riseup.detect()
+            if not info.get('app_supported'):
+                text = 'RiseupVPN app protection is not available on this platform. ' + info.get('note', '')
+            elif info.get('installed'):
+                text = ('RiseupVPN app: installed at %s. %s' % (info.get('path', ''), info.get('note', '')))
+            else:
+                text = ('RiseupVPN app: not installed. %s Official page: %s' %
+                        (info.get('note', ''), info.get('download_url', '')))
+            if getattr(c.riseup, 'isolated', False):
+                if info.get('installed') and not info.get('isolated_helper_installed'):
+                    text += (' Isolated helper: NOT installed. Choose Install Riseup helper… (one administrator '
+                             'approval). Aevora will not fall back to host-wide VPN protection.')
+                elif info.get('installed'):
+                    text += (' Isolated helper: installed. Torrents run only inside a dedicated network '
+                             'namespace with its own kill switch; host route and host firewall stay unchanged.')
+                else:
+                    text += (' After installing RiseupVPN, install the isolated helper and start protection '
+                             'again. Host-wide RiseupVPN mode is not used.')
+            else:
+                text += (' Not yet live-verified in this build: confirm the RiseupVPN route and its '
+                         'firewall/kill switch after connecting.')
+            self.riseup_label.setText(text)
+            self.riseup_label.setVisible(True)
+            self.riseup_download.setVisible(True)
+            show_launch = bool(info.get('installed')) and not bool(getattr(c.riseup, 'isolated', False))
+            self.riseup_launch.setVisible(show_launch)
+            self.riseup_launch.setEnabled(show_launch and not bool(info.get('running')))
+            self.riseup_check.setVisible(True)
+        else:
+            if not is_privado:
+                self.config_label.setVisible(True)
+            self.riseup_label.setVisible(False)
+            self.riseup_download.setVisible(False)
+            self.riseup_launch.setVisible(False)
+            self.riseup_check.setVisible(False)
         if not c.protected_mode():
             text = ('UNPROTECTED MODE: torrents use your normal connection and expose your IP. '
                     'You explicitly disabled VPN protection.')
@@ -1030,13 +1780,38 @@ class VpnPanel(QGroupBox):
         elif c.state in ('CONNECTING', 'STARTING'):
             text = c.message or 'Connecting…'
             color = '#cfe6ff'
+        elif backend == 'privado-app':
+            text = 'Protection off. ' + (c.message if c.message and c.state != 'OFF' else
+                   'PrivadoVPN app protection is selected. Torrents will launch PrivadoVPN and connect automatically.')
+            color = '#dce9f1'
+        elif backend == 'riseup-app':
+            text = 'Protection off. ' + (c.message if c.message and c.state != 'OFF' else
+                   ('Isolated RiseupVPN protection is selected. Torrents will start the official RiseupVPN app inside a dedicated network namespace; the host route and host firewall stay unchanged.'
+                    if getattr(c.riseup, 'isolated', False) else
+                    'RiseupVPN app protection is selected. Torrents will launch RiseupVPN and connect automatically; RiseupVPN may ask for administrator approval for its firewall.'))
+            color = '#dce9f1'
         else:
             text = 'Protection off. ' + (c.message if c.message and c.state != 'OFF' else
                    'Torrents will connect automatically when started.' if summary else
                    'Import a WireGuard config to enable protected torrents.')
             color = '#dce9f1'
         self.status_label.setText(text)
-        self.status_label.setStyleSheet('QLabel{color:%s;font-weight:600;}' % color)
+        self.status_label.setStyleSheet('QLabel{color:%s;font-weight:700;font-size:14px;}' % color)
+        if not c.protected_mode():
+            short = 'Unprotected — torrents use your normal IP'
+        elif c.state == 'PROTECTED':
+            short = 'Protected — VPN and kill switch active'
+        elif c.state in ('RECONNECTING', 'AUTH_FAILED', 'ERROR'):
+            short = c.state.replace('_', ' ').title() + ' — ' + (c.message or 'attention needed')
+        elif c.state in ('CONNECTING', 'STARTING'):
+            short = c.message or 'Connecting…'
+        elif backend == 'riseup-app':
+            short = 'Protection off — isolated RiseupVPN selected'
+        elif backend == 'privado-app':
+            short = 'Protection off — PrivadoVPN selected'
+        else:
+            short = 'Protection off — ' + ('WireGuard config ready' if summary else 'no WireGuard config')
+        self.summary_changed.emit(short, color)
 
     def mode_changed(self, index):
         protected = bool(self.mode.itemData(index))
@@ -1055,11 +1830,97 @@ class VpnPanel(QGroupBox):
                 return
             c.settings.setValue('vpn/unprotected', True)
             c.settings.sync()
-            if c.process is not None:
+            if (c.process is not None or c.active_backend in ('privado-app', 'riseup-app') or
+                    c.privado.is_active() or c.riseup.is_active() or c.riseup.is_owned()):
                 c.disconnect()
         else:
             c.settings.setValue('vpn/unprotected', False)
             c.settings.sync()
+        self.refresh()
+
+    def backend_changed(self, index):
+        c = self.controller
+        value = self.backend_combo.itemData(index)
+        if value not in ('wireguard', 'privado-app', 'riseup-app') or value == c.backend():
+            return
+        if (c.process is not None or c.active_backend in ('privado-app', 'riseup-app') or
+                c.privado.is_active() or c.riseup.is_active() or c.riseup.is_owned()):
+            answer = QMessageBox.question(self, 'Change protection method?',
+                'Changing the protection method stops the current torrent VPN protection. '
+                'Active torrents will be paused or stopped. A PrivadoVPN or RiseupVPN session you '
+                'started yourself is left connected. Continue?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                self.backend_combo.blockSignals(True)
+                self.backend_combo.setCurrentIndex(self.backend_combo.findData(c.backend()))
+                self.backend_combo.blockSignals(False)
+                return
+            c.disconnect()
+        c.set_backend(value)
+        self.refresh()
+
+    def open_riseup_download(self):
+        info = self.controller.riseup.detect()
+        url = info.get('download_url') or riseup_download_url(self.controller.platform)
+        try:
+            from PyQt6.QtGui import QDesktopServices
+            from PyQt6.QtCore import QUrl
+            QDesktopServices.openUrl(QUrl(url))
+        except Exception:
+            pass
+        self.refresh()
+
+    def launch_riseup(self):
+        if getattr(self.controller.riseup, 'isolated', False):
+            QMessageBox.information(self, 'RiseupVPN',
+                'The isolated method starts RiseupVPN automatically inside Aevora\'s network namespace '
+                'when protected torrents start. It does not launch a host-wide RiseupVPN session.')
+            return
+        if self.controller.riseup.launch():
+            self.refresh()
+        else:
+            info = self.controller.riseup.detect(force=True)
+            if info.get('running'):
+                QMessageBox.information(self, 'RiseupVPN',
+                    'RiseupVPN is already running without Aevora control. Quit RiseupVPN, then '
+                    'start torrent protection again so Aevora can launch it with its official '
+                    'local control API.')
+            else:
+                QMessageBox.information(self, 'RiseupVPN',
+                    'RiseupVPN is not installed or could not be launched. Use the official download '
+                    'page button to install it.')
+            self.refresh()
+
+    def check_riseup(self):
+        self.controller.riseup.detect(force=True)
+        self.refresh()
+
+    def open_privado_download(self):
+        info = self.controller.privado.detect()
+        url = info.get('download_url') or official_download_url(self.controller.platform)
+        try:
+            from PyQt6.QtGui import QDesktopServices
+            from PyQt6.QtCore import QUrl
+            QDesktopServices.openUrl(QUrl(url))
+        except Exception:
+            pass
+        self.refresh()
+
+    def launch_privado(self):
+        if self.controller.privado.launch():
+            self.refresh()
+        else:
+            QMessageBox.information(self, 'PrivadoVPN',
+                'PrivadoVPN is not installed or could not be launched. Use the official download '
+                'page button to install it.')
+
+    def check_privado(self):
+        self.controller.privado.detect(force=True)
+        self.refresh()
+
+    def privado_port_changed(self, value):
+        self.controller.privado.set_port(value)
         self.refresh()
 
     def proton_toggled(self, on):
@@ -1120,7 +1981,11 @@ class VpnPanel(QGroupBox):
         self.refresh()
 
     def install_helper(self):
-        if self.controller.install_helper(self):
+        if self.controller.backend() == 'riseup-app':
+            ok = self.controller.install_riseup_helper(self)
+        else:
+            ok = self.controller.install_helper(self)
+        if ok:
             self.refresh()
 
     def shutdown(self):

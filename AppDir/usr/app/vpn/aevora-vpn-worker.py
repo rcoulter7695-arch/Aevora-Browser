@@ -29,12 +29,17 @@ def make_session(bind_address, app_dir=None):
 
 class Worker:
     def __init__(self, bind_address, app_dir=None):
-        ip = ipaddress.ip_address(bind_address)
-        if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_multicast:
-            raise ValueError('Invalid tunnel bind address.')
-        self.session = make_session(bind_address, app_dir)
+        self.bind_address = self._check_address(bind_address)
+        self.session = make_session(self.bind_address, app_dir)
         self.handles = {}
         self.next_id = 1
+
+    @staticmethod
+    def _check_address(bind_address):
+        ip = ipaddress.ip_address(str(bind_address))
+        if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+            raise ValueError('Invalid tunnel bind address.')
+        return str(ip)
 
     def add(self, req):
         import libtorrent as lt
@@ -156,6 +161,12 @@ class Worker:
         cmd = req.get('cmd')
         if cmd == 'ping':
             return {'ok': True}
+        if cmd == 'rebind':
+            address = self._check_address(req.get('bind_address', ''))
+            self.session.apply_settings({'listen_interfaces': '%s:0' % address,
+                                         'outgoing_interfaces': address})
+            self.bind_address = address
+            return {'ok': True, 'bind_address': address}
         if cmd == 'add':
             return self.add(req)
         if cmd == 'status':
@@ -237,6 +248,12 @@ def serve(socket_path, bind_address, app_dir=None, parent_pid=None):
             except OSError:
                 break
             try:
+                cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                _, peer_uid, _ = (int.from_bytes(cred[0:4], sys.byteorder),
+                                  int.from_bytes(cred[4:8], sys.byteorder),
+                                  int.from_bytes(cred[8:12], sys.byteorder))
+                if peer_uid not in (0, os.getuid()):
+                    continue
                 conn.settimeout(10)
                 raw = b''
                 while len(raw) < MAX_LINE and b'\n' not in raw:

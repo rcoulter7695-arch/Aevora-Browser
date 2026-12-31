@@ -30,7 +30,7 @@ Pin everyday bookmarks, rearrange shortcuts and keep the rest in the bookmark ma
 
 ## RC16
 
-RC16 adds password-manager PIN/local unlock with OS-backed pepper protection (PIN never the only secret), throttling, auto-lock and atomic RC15 vault migration; desktop and Android printing through the native print framework/Qt PrintSupport with preview and Save as PDF; and Proton VPN-aware, provider-independent WireGuard torrent protection in an isolated kill-switched network namespace. Proton Free P2P is always blocked, generic compatible WireGuard configs are accepted, and normal torrents require explicit Unprotected mode. The free-provider investigation found no legitimate free provider with an official free static WireGuard/OpenVPN config that permits P2P and fits the isolation model; the limitation is documented and no subscription restriction was bypassed. See [RC16.md](RC16.md), [RC16-TEST-REPORT.md](RC16-TEST-REPORT.md), [VPN.md](VPN.md), [PRINTING.md](PRINTING.md), and [PASSWORDS-RC16.md](PASSWORDS-RC16.md).
+RC16 adds password-manager PIN/local unlock with OS-backed pepper protection (PIN never the only secret), throttling, auto-lock and atomic RC15 vault migration; desktop and Android printing through the native print framework/Qt PrintSupport with preview and Save as PDF; and Proton VPN-aware, provider-independent WireGuard torrent protection in an isolated kill-switched network namespace. Proton Free P2P is always blocked, generic compatible WireGuard configs are accepted, and normal torrents require explicit Unprotected mode. The free-provider investigation found no legitimate free provider with an official free static WireGuard/OpenVPN config that permits P2P and fits the isolation model; the limitation is documented and no subscription restriction was bypassed. On Linux, the preferred free method controls the separately installed official RiseupVPN app through its official local API, requires its safe token file, verifies status and VPN route, uses RiseupVPN's built-in firewall as the OS-level kill switch, pauses on loss, reconnects owned sessions and never stops a user-started session; no app is bundled and no partnership is pursued. RiseupVPN on Windows/Android detects and links only (fail-closed). On Windows, an optional PrivadoVPN app protection method uses the official installed app's local MCP control server (launch, connect, verify, bind torrents to the PrivadoVPN adapter, pause on loss, reconnect, owned-only disconnect). Both app paths are fake-server tested but not yet live-verified with real network/leak tests; Linux has no official PrivadoVPN app and Android has no torrent engine. See [RC16.md](RC16.md), [RC16-TEST-REPORT.md](RC16-TEST-REPORT.md), [VPN.md](VPN.md), [PRINTING.md](PRINTING.md), and [PASSWORDS-RC16.md](PASSWORDS-RC16.md).
 
 ## RC15
 
@@ -46,7 +46,7 @@ Aegis is now Aevora. The new name appears on desktop and Android. Existing users
 
 ## Browser features
 
-- Filter additional YouTube ad placements and skip eligible video ads.
+- Filter additional YouTube ad placements and skip eligible video ads, including ad/promoted entries in page and feed data and video overlay ads.
 - Manage multiple tabs on Android.
 
 - Get a notification when a stable version appears on GitHub. Turn off launch checks in desktop Settings or Android About → Updates.

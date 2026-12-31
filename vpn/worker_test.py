@@ -71,7 +71,13 @@ def main():
         assert info['ok'] and len(info['files']) == 1, info
         assert info['files'][0]['size'] == 65536, info
         assert rpc(sock_path, {'cmd': 'prioritize', 'id': ident, 'priorities': [0]})['ok']
-        files_after = rpc(sock_path, {'cmd': 'info', 'id': ident})['files']
+        files_after = []
+        end = time.time() + 3
+        while time.time() < end:
+            files_after = rpc(sock_path, {'cmd': 'info', 'id': ident})['files']
+            if files_after and files_after[0]['priority'] == 0:
+                break
+            time.sleep(0.1)
         assert files_after[0]['priority'] == 0, files_after
         # Invalid input is rejected, not executed.
         bad = rpc(sock_path, {'cmd': 'add', 'source_type': 'magnet', 'source': 'not-a-magnet', 'save_path': save_dir})

@@ -235,6 +235,10 @@ state_file = Path(TEMP) / 'fake-state'
 os.environ['AEVORA_FAKE_STATE'] = str(state_file)
 
 
+fake_app_dir = Path(TEMP) / 'fake-app'
+(fake_app_dir / 'libtorrent').mkdir(parents=True)
+(fake_app_dir / 'libtorrent' / 'fixture.so').write_bytes(b'fixture')
+
 def make_controller(store_obj=None, confirm=None, timeout=3.0, worker_script=None, helper_path=None):
     settings_x = QSettings(os.path.join(TEMP, 'ctl-%d.ini' % time.time_ns()), QSettings.Format.IniFormat)
     if store_obj is None:
@@ -244,7 +248,8 @@ def make_controller(store_obj=None, confirm=None, timeout=3.0, worker_script=Non
     ctl = VpnController(settings=settings_x, store=store_obj, confirm=confirm,
                         helper_path=str(helper_path or fake_helper),
                         worker_script=str(worker_script or fake_worker),
-                        app_dir=TEMP, start_timeout=timeout, privilege_prefix=[])
+                        worker_python=sys.executable, app_dir=str(fake_app_dir),
+                        start_timeout=timeout, privilege_prefix=[])
     return ctl
 
 
