@@ -3,14 +3,29 @@
 Final RC16 Windows build: 2027-01-01. The installer is unsigned and was built
 on Linux from the RC15 staged embeddable Python 3.12.10 runtime plus current
 RC16 sources and the `pypdf`/`pypdfium2` wheels. It was validated under Wine
-for silent install from RC15, upgrade to RC16 and uninstall. It was **not**
-manually run on a native Windows computer, and real Microsoft Defender
-scanning was not run.
+for silent install from RC15, upgrade to RC16 and uninstall. Owner-reported
+manual acceptance on Windows passed **14/14** with automatic VPN protection
+disabled. See "Final manual acceptance" below.
 
 - Artifact: `../v130/Aevora-1.0.0-rc16-Windows-x64.exe`
 - SHA-256: `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`
 - Size: 245,825,948 bytes
 - Build log: `.rc16-live/logs/win-build-20270101-final.log` (NSIS RC=0)
+
+## Final manual acceptance (owner-reported)
+
+- Owner-reported Windows manual acceptance: **14/14 passed** on 2027-01-01
+  with automatic VPN protection disabled. Per-check logs are not stored in
+  this repository.
+- **Windows RiseupVPN automatic protection is unsupported.** The official
+  Windows RiseupVPN app has no kill switch and no Linux-style local API.
+  Selecting RiseupVPN on Windows detects the app or shows the official link
+  and fails closed for torrents. This remains unsupported for future work.
+- **Known popup defect:** the Windows VPN error popup truncates its message.
+  Record this limitation for future correction. The approved installer was
+  not modified.
+- The approved installer was not rebuilt after manual acceptance. Its SHA-256
+  remains `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`.
 
 ## What changed from RC15 staging
 
@@ -143,6 +158,13 @@ path. They are not native Windows GUI or browser acceptance.
 
 ## Manual Windows verification checklist
 
+Owner-reported manual acceptance passed 14/14 on 2027-01-01 with automatic
+VPN protection disabled. Windows RiseupVPN automatic protection remains
+unsupported, and the Windows VPN error popup truncates its message; document
+both limitations for future correction. Keep this checklist for future
+re-tests. Real Microsoft Defender runtime output and live PrivadoVPN
+network/leak results are not separately logged in this report.
+
 1. Install RC16 over an existing RC15 install and confirm bookmarks, passwords
    (including migration/unlock), settings and profile data remain.
 2. Launch from the Start-menu shortcut, check Settings/About shows
@@ -167,8 +189,8 @@ path. They are not native Windows GUI or browser acceptance.
    refuses to start protected torrents.
 9. Uninstall and confirm program removal keeps user profile data.
 
-Manual Windows acceptance was not performed; do not describe native Windows
-execution, printing, Defender runtime scanning or live PrivadoVPN network/leak
-protection as verified.
+Manual Windows acceptance is complete per owner report (14/14, automatic VPN
+protection disabled). Do not claim live PrivadoVPN network/leak protection,
+Windows isolation or a verified Windows kill switch.
 
 Created by Randall Coulter · © 2026 Randall Coulter

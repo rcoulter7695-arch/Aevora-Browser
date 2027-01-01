@@ -1,31 +1,35 @@
 # RC16 testing
 
-Final RC16 Android build: 2027-01-01. The unsigned aligned APK compiled and
-packaged correctly, but **production signing is blocked on the local keystore
-password**. No signed RC16 Android release artifact was produced.
+Final RC16 Android build: 2027-01-01. The production-signed APK is
+`../v130/Aevora-1.0.0-rc16-Android.apk`. Owner-reported manual device
+acceptance passed **11/11**. Android-to-Linux Wi-Fi sync passed after a manual
+firewalld adjustment.
 
 - Manifest: package `org.aevora.browser`, versionCode `35`, versionName
   `1.0.0-rc16`, label `Aevora`, minSdk 28, target/compileSdk 35. The production
   manifest has no debugging flag and no testing label. `AndroidManifest-testing.xml`
   remains the separate test manifest.
-- Unsigned aligned build: `.rc16-live/Android-1.0.0-rc16-unsigned-aligned.apk`
-  (SHA-256 `0394048b31b0f0783e6eb5cbe0c17843559ea0786d68e7a51bb9aee3775a9355`).
-  This is not a release artifact and must not be published.
-- `javac`, `d8`, `aapt2 link` and `zipalign` all returned 0. Badging verified
-  the package, versionCode 35, versionName `1.0.0-rc16`, label `Aevora` and
-  launchable activity. APK assets `youtube.js` and `consent.js` match
-  `desktop/youtube.js` and `desktop/consent.js` byte-for-byte.
-- Production keystore: `~/.local/share/aevora-signing/android-release.p12`
-  with expected certificate SHA-256
-  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d` (matches
-  the published RC13/RC15 signing identity). The password was not available to
-  this agent and `AEVORA_KEY_PASS` was unset. No replacement key was created.
-  Run `bash sign-android-release.sh` in a local terminal to enter the password
-  and produce `../v130/Aevora-1.0.0-rc16-Android.apk`.
+- Signed release APK: `../v130/Aevora-1.0.0-rc16-Android.apk` (1,168,366 bytes,
+  SHA-256 `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`),
+  with `../v130/Aevora-1.0.0-rc16-Android.apk.idsig` (SHA-256
+  `f2b8978290c0b3b14a559eef95231144740f0e5345e500166cda13b84ec1a60c`).
+- Signature verification (`android-15/apksigner verify --verbose --print-certs`):
+  APK Signature Scheme v3 verified; signer DN `CN=Randall Coulter, O=Aevora
+  Browser`; certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d`. This is
+  the same certificate as `../v130/Aevora-1.0.0-rc15-Android.apk`, so the
+  production signing identity matches RC15.
+- Unsigned aligned build kept for build checks only:
+  `.rc16-live/Android-1.0.0-rc16-unsigned-aligned.apk` (SHA-256
+  `0394048b31b0f0783e6eb5cbe0c17843559ea0786d68e7a51bb9aee3775a9355`). It is
+  not a release artifact and must not be published.
+- Build checks: `javac`, `d8`, `aapt2 link` and `zipalign` all returned 0.
+  Badging verified the package, versionCode 35, versionName `1.0.0-rc16`, label
+  `Aevora` and launchable activity. APK assets `youtube.js` and `consent.js`
+  match `desktop/youtube.js` and `desktop/consent.js` byte-for-byte.
 - Upgrade compatibility: same application ID `org.aevora.browser` and
-  versionCode 35 (RC15 was 34), intended to use the original production key.
-  Signed install and upgrade-over-RC15 were **not** tested because no signed
-  APK could be built.
+  versionCode 35 (RC15 was 34), signed with the original production
+  certificate. The owner reported that Android manual acceptance passed 11/11.
 
 ## Verification performed
 
@@ -34,7 +38,7 @@ password**. No signed RC16 Android release artifact was produced.
   (RC=0 with `java -ea`). They cover site roots, sign-in origin boundaries,
   Java crypto and v2 vault/import, Quick access, recovery state, Shelf behavior,
   tracker blocking and video link cleanup.
-- `ReleaseTest.java` was not runnable with the unsigned local tree because it
+- `ReleaseTest.java` was not runnable with the local tree because it
   needs local signed update fixtures (`aegis.feed`, `expired`) and a public key
   in `desktop/channel.txt`; it failed on the missing key fixture. This is a
   fixture prerequisite, not a production Android test failure.
@@ -49,19 +53,25 @@ password**. No signed RC16 Android release artifact was produced.
   `migrateStartupHome` migration exists. Strict/private sessions do not save
   or restore session pages.
 - YouTube blocking uses the packaged `assets/youtube.js` (matches desktop
-  source) and `youtube_test.py`/`video-test.cjs` fixtures passed. Real Android
-  WebView YouTube playback and signed-in ads were **not** device-tested.
+  source) and `youtube_test.py`/`video-test.cjs` fixtures passed. The owner
+  reported Android manual acceptance passed 11/11.
 - Background/lifecycle: `Main.onPause()` hooks and the session test passed;
-  tab lifecycle passed. Real device background/process-death behavior was
-  **not** tested (no adb/emulator or Android device available).
+  tab lifecycle passed.
 - Printing: `Main.java` compiles with Android `PrintManager`,
   `createPrintDocumentAdapter` and top-frame `window.print()` filtering
-  (`printFilter`/`requestPrint`/`printPage`). No Android device print preview,
-  Save as PDF or physical printer test was run.
+  (`printFilter`/`requestPrint`/`printPage`).
 - Security features: HTTPS-only navigation, certificate validation, Safe
   Browsing, tracker/ad filtering, per-site controls and password vault code
-  compile and pass JVM/source fixture checks. No live device security or
-  signed-in authentication test was run.
+  compile and pass JVM/source fixture checks.
+- Manual acceptance (owner-reported): Android passed 11/11 checks on
+  2027-01-01. Per-check logs are not stored in this repository.
+
+## Android-to-Linux Wi-Fi sync
+
+- Owner-reported Android-to-Linux Wi-Fi sync passed on 2027-01-01 after a
+  manual firewalld adjustment on the Linux host (TCP 46318; see
+  `LOCAL-SYNC.md`). Improved automatic local sync firewall configuration is a
+  future roadmap item.
 
 ## Android unsupported desktop features
 

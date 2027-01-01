@@ -18,7 +18,7 @@ No free provider currently offers an official free static WireGuard/OpenVPN conf
 
 ## Open items
 
-Android production signing is blocked pending the local keystore password prompt; native Windows, physical printing, Android device and live root-helper tests remain manual; Windows and Android artifacts are not independently audited.
+RC16 Android production signing was verified against RC15 on 2027-01-01, and owner-reported manual acceptance passed on Linux (13/13 plus 117/117 automated live VPN checks), Windows (14/14, automatic VPN protection disabled) and Android (11/11). Windows RiseupVPN automatic protection remains unsupported and the Windows VPN error popup truncates its message. Windows PrivadoVPN protection is adapter binding only, not an OS kill switch. Physical printing, live root-helper activation and real signed-in YouTube ads remain outstanding; Windows and Android artifacts are not independently audited.
 
 # RC15 verification compatibility exception
 

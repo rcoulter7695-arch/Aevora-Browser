@@ -41,4 +41,4 @@ These are staging recipes. Reproducing byte-identical binaries from a fresh chec
 - Password vault v2/PIN: run `rc16_password_test.py` and `PasswordDataTest.java`; see `PASSWORDS-RC16.md`. PIN setup requires an OS credential store (desktop) or Android Keystore.
 - Printing: `rc16_printing_test.py` covers the desktop dialog/preview/PDF/menu/Ctrl+P/right-click paths; physical printer output requires a manual CUPS/printer test. Android print uses the native print framework.
 - VPN: `rc16_vpn_test.py` covers validation, Proton restrictions, controller/fake-helper flows, worker RPC and the unprivileged `unshare -Urn` WireGuard/nftables leak tests. Installing the root helper or changing host firewall rules needs user approval; see `VPN.md`.
-- Android production signing is blocked unless the keystore password is entered locally at the hidden prompt: run `bash sign-android-release.sh` in a local terminal.
+- Android production signing requires the original keystore password entered locally at the hidden prompt: run `bash sign-android-release.sh` in a local terminal. RC16 was signed and verified against the RC15 certificate on 2027-01-01; see `ANDROID.md`.

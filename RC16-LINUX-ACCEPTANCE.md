@@ -17,12 +17,16 @@ prerelease and RC16 was not released as stable.
   `.rc16-rollback-203644/Aevora-1.0.0-rc16-x86_64.AppImage`
   (`170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`)
 - The AppImage was not rebuilt, replaced or modified during Windows, Android
-  or release preparation work.
+  or release preparation work. Final release preparation changed documentation
+  only; the approved AppImage SHA-256 remains
+  `d2043f01c64df3a6e30c6f0b8d5a5d99b69b8ff1e4be2d1a9c4400c068681087`.
 
 ## Acceptance results
 
 - Owner-reported latest Linux manual acceptance: **all 13 tests passed**
   (2027-01-01).
+- Owner-reported Android-to-Linux Wi-Fi sync passed on 2027-01-01 after a
+  manual firewalld adjustment on this Linux host (see `LOCAL-SYNC.md`).
 - Automated live VPN and failure-mode acceptance:
   `.rc16-live/acceptance/failure-modes-live-100729/result.json` recorded
   `passed: true`, **117 checks passed, 0 failures** (`SUMMARY passed=True
@@ -50,7 +54,10 @@ prerelease and RC16 was not released as stable.
 ## Limits preserved from the Linux test report
 
 - Native Windows runtime, Android device tests and physical printer/CUPS
-  tests were not part of the Linux acceptance.
+  tests were not part of the Linux acceptance. Final owner-reported manual
+  acceptance on Windows (14/14, automatic VPN protection disabled) and Android
+  (11/11) was recorded later on 2027-01-01 in `WINDOWS-RC16.md` and
+  `ANDROID.md`.
 - Real signed-in remote YouTube ad inventory and an actual Linux reboot were
   not part of the Linux acceptance; fixture, packaged and restart checks are
   recorded in `RC16-TEST-REPORT.md`.

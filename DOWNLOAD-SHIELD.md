@@ -158,14 +158,16 @@ Investigated 2026-12-31 on the build host:
   Program Files/ProgramData ClamAV paths or user `.clamav`). The Windows
   installer was rebuilt on 2027-01-01 and includes the Download Shield files.
   Focused Defender checks with a fake `MpCmdRun.exe` passed (detection,
-  clean/threat/timeout/error results, update command and UI label), but native
-  Windows Defender runtime scanning is still required and untested.
+  clean/threat/timeout/error results, update command and UI label).
+  Owner-reported Windows manual acceptance passed 14/14 on 2027-01-01 with
+  automatic VPN protection disabled; per-check Defender runtime output is not
+  separately logged in this report.
 - **Android:** no supported built-in local file-scanning API is available to a
   browser app. Google Play Protect is a system/cloud service without a general
   local scan API; third-party AV SDKs are often proprietary, may upload files
   or require paid licenses; ClamAV has no official maintained Android build.
-  Download Shield is not implemented on Android in RC16. Android RC16 was
-  built unsigned/aligned for checks; signing and device tests remain pending.
+  Download Shield is not implemented on Android in RC16. Android RC16 is
+  production-signed and owner-reported Android manual acceptance passed 11/11.
   Android protections remain app sandboxing, guarded browsing and system Play
   Protect; any future Android Download Shield needs a separate design and
   privacy review before adding an SDK or cloud check.
@@ -201,7 +203,9 @@ Investigated 2026-12-31 on the build host:
   and `download_blocklist.txt` are in the 7-Zip listing of
   `../v130/Aevora-1.0.0-rc16-Windows-x64.exe`; `download_shield_test.py` and
   `rc16_windows_defender_test.py` passed against `win/` sources. These are
-  fixture/simulated checks, not native Windows Defender runtime verification.
+  fixture/simulated checks. Owner-reported Windows manual acceptance passed
+  14/14 with automatic VPN protection disabled; per-check Defender runtime
+  output is not separately logged here.
 
 ### Follow-up live verification (2026-12-31)
 
@@ -240,9 +244,9 @@ Investigated 2026-12-31 on the build host:
   5.5 seconds and roughly 1 GiB RSS; scans therefore run asynchronously and
   serialized in one worker. With the shared `clamd` service active, only the
   daemon holds the database (~984 MiB measured); the client uses ~18.5 MiB.
-  Windows Defender and Android behavior remain runtime-untested.
-- Microsoft Defender integration is in the rebuilt Windows installer but only
-  simulated checks have run; real Defender scanning, permissions and
-  quarantine behavior were not tested on Windows. Android Download Shield is
-  not implemented; the RC16 Android APK was built unsigned and is not signed or
-  device-tested.
+  Real Microsoft Defender scans are not separately logged in this report.
+- Microsoft Defender integration is in the rebuilt Windows installer. Automated
+  checks used a simulated `MpCmdRun.exe`; owner-reported Windows manual
+  acceptance passed 14/14 with automatic VPN protection disabled. Android
+  Download Shield is not implemented. The RC16 Android APK is production-signed
+  and passed owner-reported manual acceptance 11/11.

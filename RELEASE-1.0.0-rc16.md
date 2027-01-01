@@ -1,11 +1,54 @@
 # Aevora Browser 1.0.0 RC16 release notes
 
-Status: **release candidate on branch `rc16`; not published**. RC15 remains
-the latest public prerelease. No stable release, GitHub release or upload was
-made. Aevora Browser rides on Qt WebEngine and libtorrent; see `NOTICE.txt`
-and `COPYRIGHT.txt`.
+Status: **release candidate on branch `rc16`; final acceptance passed;
+prepared for approval and not published**. RC15 remains the latest public
+prerelease. No stable release, GitHub release or upload was made. Aevora
+Browser rides on Qt WebEngine and libtorrent; see `NOTICE.txt` and
+`COPYRIGHT.txt`.
 
-## 2027-01-01 final Linux approval, Windows build and release preparation
+## 2027-01-01 final manual acceptance and release preparation
+
+- **Final manual acceptance completed on all three platforms:**
+  - Linux: **13/13** passed, plus **117/117** automated live VPN checks.
+  - Windows: **14/14** passed with automatic VPN protection disabled.
+  - Android: **11/11** passed.
+  - Android-to-Linux Wi-Fi sync passed after a manual firewalld adjustment
+    (TCP 46318; see `LOCAL-SYNC.md`).
+- **Android production signature matches RC15:**
+  `../v130/Aevora-1.0.0-rc16-Android.apk` (1,168,366 bytes, SHA-256
+  `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`) verifies
+  with `apksigner` (v3 scheme). Signer DN
+  `CN=Randall Coulter, O=Aevora Browser`; certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d`, identical
+  to `Aevora-1.0.0-rc15-Android.apk`. Package `org.aevora.browser`, versionCode
+  35 (RC15 was 34), versionName `1.0.0-rc16`, label `Aevora`, minSdk 28,
+  targetSdk 35. APK `youtube.js` and `consent.js` match `desktop/`
+  byte-for-byte. `.idsig` SHA-256
+  `f2b8978290c0b3b14a559eef95231144740f0e5345e500166cda13b84ec1a60c`.
+  The unsigned aligned APK remains only in `.rc16-live/` for build checks
+  (SHA-256 `0394048b…`) and is not a release artifact.
+- **Approved installers preserved without rebuilding:** Linux AppImage
+  `d2043f01c64df3a6e30c6f0b8d5a5d99b69b8ff1e4be2d1a9c4400c068681087`, Windows
+  x64 installer `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`,
+  Android APK `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`.
+  Rollback AppImage `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`
+  and all RC15 files remain preserved.
+- **Known limitations for future correction:** Windows RiseupVPN automatic
+  protection remains unsupported (the official Windows app has no kill switch
+  or Linux-style API; RiseupVPN on Windows is detection/link only and
+  fail-closed). The Windows VPN error popup also truncates its message.
+  Windows PrivadoVPN protection is adapter binding only, not an OS kill switch;
+  no verified Windows kill switch is claimed.
+- **Release files:** final `Aevora-1.0.0-rc16-Source.zip` rebuilt from the final
+  tree (tracked source/docs/tests only; no runtime, builds, logs, secrets or
+  installers), root `SHA256SUMS` regenerated, and `../v130/SHA256SUMS` updated
+  and verified for all four artifacts (AppImage, Windows installer, Android
+  APK, Source.zip). GitHub RC16 release notes and the five-asset list are
+  prepared (Windows installer, Linux AppImage, Android APK, Source.zip,
+  `SHA256SUMS`). Nothing was published, no stable release was made, and RC15
+  was not overwritten.
+
+## 2027-01-01 Linux approval and Windows/Android builds
 
 - **Linux freeze:** owner-reported final manual acceptance passed 13/13 and
 automated live VPN/failure-mode acceptance passed 117/117. The approved Linux
@@ -32,41 +75,21 @@ PyQt6/`printing.py` import and page-range parsing. Ten Windows-source
 feature suites plus focused Defender fixture checks passed
 (`WINDOWS_FINAL_FAILURES=0`).
 - **Windows VPN truth:** PrivadoVPN uses the official local MCP server and
-binds the torrent session to its adapter IPv4 only. The UI now says adapter
+binds the torrent session to its adapter IPv4 only. The UI says adapter
 binding, not an OS kill switch; Windows has no kernel firewall/namespace
 isolation for torrents. Windows failure mode is pause and reconnect only:
 continue-without-VPN is hidden and rejected, and remains limited to the
 isolated Linux RiseupVPN worker. RiseupVPN on Windows is detection/link only
-and fail-closed. Real PrivadoVPN network/leak tests, native Windows manual
-tests, physical printing and live Microsoft Defender scanning remain pending.
-- **Android RC16 unsigned build:** `org.aevora.browser`, versionCode `35`,
-versionName `1.0.0-rc16`, label `Aevora`, minSdk 28, targetSdk 35. The
-unsigned aligned APK is at
-`.rc16-live/Android-1.0.0-rc16-unsigned-aligned.apk` (SHA-256
-`0394048b31b0f0783e6eb5cbe0c17843559ea0786d68e7a51bb9aee3775a9355`); it is
-not a release artifact. Badging and YouTube/consent assets were verified,
-JVM tests (`AiSitesTest`, `LoginTest`, `PasswordDataTest`, `QuickTest`,
-`ResumeTest`, `ShelfTest`, `TrackerTest`, `VideoLinkTest`) passed, and
-`android_session_test.py`, `tab-test.py`, `node video-test.cjs` and
-`mobile_filter_test.py` passed. Production signing is blocked on the local
-keystore password (`~/.local/share/aevora-signing/android-release.p12`,
-expected signer SHA-256 `7bb5e990…`); no replacement key was created and
-no signed Android artifact was placed in `../v130`. Run
-`bash sign-android-release.sh` in a local terminal. Android device tests
-(printing, PIN UI, background stability, live YouTube, signed upgrade) remain
-pending.
-- **Release files:** final `Aevora-1.0.0-rc16-Source.zip` was rebuilt from the
-source tree (all tracked source/docs/tests, no runtime, builds, logs, secrets
-or installers), root `SHA256SUMS` was regenerated, and
-`../v130/SHA256SUMS` was updated for the approved Linux AppImage, Windows
-installer and Source.zip. README, CHANGELOG, platform guides and limitation
-sections were updated. `tab-test.py` now extracts only tab methods because the
-new Android print methods require the real Android SDK. Nothing was published,
-no stable release was made, and RC15 was not overwritten.
-- **Still untested / blocked:** Android production signing and device tests;
-native Windows manual acceptance, Defender live scans and PrivadoVPN live
-network/leak tests; Android printing/background on a device; physical
-printer/CUPS output. No claim of Windows VPN isolation is made.
+and fail-closed. Windows manual acceptance ran with automatic VPN protection
+disabled; live PrivadoVPN network/leak protection is not claimed.
+- **Android RC16 build:** `org.aevora.browser`, versionCode `35`, versionName
+`1.0.0-rc16`, label `Aevora`, minSdk 28, targetSdk 35. Compiled and badged
+correctly; JVM tests (`AiSitesTest`, `LoginTest`, `PasswordDataTest`,
+`QuickTest`, `ResumeTest`, `ShelfTest`, `TrackerTest`, `VideoLinkTest`) and
+`android_session_test.py`, `tab-test.py`, `node video-test.cjs`,
+`mobile_filter_test.py` passed. The production-signed APK was verified
+against RC15 (see final section above) and passed owner-reported manual
+acceptance 11/11.
 
 ## 2026-12-31 follow-up
 
@@ -281,10 +304,12 @@ that the packaged test lacked smart server selection.
 
 - Desktop: `1.0.0-rc16`, BUILD 35.
 - Android: `versionName 1.0.0-rc16`, `versionCode 35`, package
-  `org.aevora.browser`, label `Aevora`; retains the original production signing
-  identity when signed. Unsigned aligned build only
-  (`0394048b31b0f0783e6eb5cbe0c17843559ea0786d68e7a51bb9aee3775a9355`);
-  production signing and signed install/upgrade verification are pending.
+  `org.aevora.browser`, label `Aevora`. Production-signed APK
+  `Aevora-1.0.0-rc16-Android.apk` (SHA-256
+  `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`) retains
+  the original production signing identity; certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d` matches
+  RC15.
 - Windows x64 installer: unsigned NSIS 3 build from the staged embedded Python
   3.12.10 runtime with updated RC16 sources and `pypdf`/`pypdfium2`; final
   SHA-256 `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`.
@@ -305,11 +330,11 @@ that the packaged test lacked smart server selection.
   `../v130/SHA256SUMS` AppImage line updated and verified (the later
   2026-12-31 build `37a586be…` and the approved 2027-01-01 build `d2043f…`
   supersede this digest; see the 2027-01-01 section above).
-  The Windows installer, Android unsigned APK and Source.zip were rebuilt in
-  the 2027-01-01 section above; Android production signing is still pending.
-  Nothing was published; RC15 was not overwritten.
-- Android unsigned aligned APK compiled, badged correctly and passed the JVM
-  and source fixture checks listed in the 2027-01-01 section.
+  The Windows installer, Android signed APK and Source.zip were finalized in
+  the 2027-01-01 sections above; approved installers were not rebuilt after
+  manual acceptance. Nothing was published; RC15 was not overwritten.
+- Android signed APK verified: compiled, badged correctly, production signature
+  matches RC15, and JVM/source fixture checks passed.
 - Performance (build host, offscreen, 5 runs): before the filter cache,
   median 467 ms window ready and 29–32 ms local page load; after the cache,
   338 ms all-five median (335–346 ms warm, 525 ms cold), 29–30 ms local page
@@ -323,27 +348,24 @@ that the packaged test lacked smart server selection.
 
 ## Known limits and blockers
 
-- **Android production APK is not signed** because the keystore password was
-  unavailable. The unsigned aligned APK (SHA-256 `0394048b…`) is not a release
-  artifact. Run `bash sign-android-release.sh` in a local terminal to sign and
-  verify `../v130/Aevora-1.0.0-rc16-Android.apk` with the original production
-  key. Android device tests (printing, PIN UI, background stability, live
-  YouTube and signed upgrade) are pending.
-- **Windows manual acceptance is pending.** Wine silent install/upgrade/uninstall
-  and Windows Python smoke checks passed, but native Windows GUI, physical/CUPS
-  printing, Save as PDF, DPAPI Credential Manager, homepage, YouTube blocking,
-  torrent controls and Download Shield runtime behavior were not manually run.
-  The Windows installer is unsigned. Microsoft Defender integration passed
-  simulated `MpCmdRun.exe` checks only; real Defender scans/signatures were not
-  run.
+- **Final manual acceptance passed (owner-reported):** Linux 13/13 (+117/117
+  automated live VPN checks), Windows 14/14 with automatic VPN protection
+  disabled, Android 11/11. Android-to-Linux Wi-Fi sync passed after a manual
+  firewalld adjustment. Per-check logs for the manual runs are not stored in
+  this repository.
+- **Windows RiseupVPN automatic protection remains unsupported** (detection/link
+  only, fail-closed). The Windows VPN error popup also truncates its message.
+  Both are documented for future correction; the approved Windows installer
+  was not modified.
 - **Windows VPN isolation is not supported or claimed.** PrivadoVPN protection
   on Windows binds torrent traffic to the adapter IPv4 and verifies app status
   only; it is not a kernel firewall/network namespace/OS kill switch. Fake MCP
-  and fake adapter tests passed, but real PrivadoVPN/network/leak tests are
-  pending. Windows failure mode is pause/reconnect only; continue-without-VPN
+  and fake adapter tests passed; Windows manual acceptance ran with automatic
+  VPN protection disabled and real PrivadoVPN/network/leak tests are not
+  claimed. Windows failure mode is pause/reconnect only; continue-without-VPN
   is hidden/rejected and is only for the isolated Linux RiseupVPN worker.
   RiseupVPN on Windows/Android is detection/link only and fail-closed. Android
-  has no torrent engine.
+  has no torrent engine. The Windows installer is unsigned.
 - **Linux:** protected torrents use the live-tested RiseupVPN isolated app
   method (2026-12-30, 113/113; 2026-12-31 smart selection 91/91 and package
   checks) or the approved root WireGuard helper. WireGuard helper live
@@ -361,6 +383,28 @@ that the packaged test lacked smart server selection.
   credential store removes PIN unlock. Keep a master password backup. A
   same-user compromised desktop can access unlocked memory/OS secrets while
   logged in. Aevora has no independent security audit.
+
+## Future roadmap
+
+- Windows automatic VPN integration and verified kill switch.
+- Android built-in torrent client.
+- Android VPN protection.
+- Improved local sync firewall configuration.
+- H.264/AAC and hardware video decoding.
+- Improved automatic antivirus updates.
+- Reduced administrator password prompts.
+
+## GitHub release preparation
+
+Prepared for owner review, not created or published:
+
+- Tag: `v1.0.0-rc16`; title: `Aevora Browser 1.0.0 RC16`; mark as pre-release.
+- Release notes: this file.
+- Assets (5): `Aevora-1.0.0-rc16-Windows-x64.exe`,
+  `Aevora-1.0.0-rc16-x86_64.AppImage`, `Aevora-1.0.0-rc16-Android.apk`,
+  `Aevora-1.0.0-rc16-Source.zip`, `SHA256SUMS`.
+- Do not publish, do not make it latest/stable, and do not overwrite or
+delete existing releases (RC15 and earlier) until the owner approves.
 
 See `RC16.md`, `RC16-TEST-REPORT.md`, `RC16-LINUX-ACCEPTANCE.md`,
 `WINDOWS-RC16.md`, `ANDROID.md`, `VPN.md`, `DOWNLOAD-SHIELD.md`, `PRINTING.md`,

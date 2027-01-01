@@ -4,9 +4,44 @@ Date: 2026-12-28
 Branch: `rc16` (from RC15 commit `425e43e`)
 Host: Linux x86-64 (EndeavourOS/Arch family), offscreen Qt for UI fixtures.
 
-This report records what was actually run and observed. Manual Linux desktop,
-Android device and native Windows checks were not performed in this session;
-the owner's RC15 manual acceptance is preserved in `RC15-TEST-REPORT.md`.
+This report records what was actually run and observed. The owner's RC15
+manual acceptance is preserved in `RC15-TEST-REPORT.md`. Final owner-reported
+manual acceptance for RC16 completed on all three platforms on 2027-01-01 and
+is recorded below.
+
+## 2027-01-01 final manual acceptance, signature verification and release
+
+- **Linux:** owner-reported manual acceptance passed **13/13**; automated live
+  VPN/failure-mode acceptance passed **117/117**.
+- **Windows:** owner-reported manual acceptance passed **14/14** with automatic
+  VPN protection disabled. Windows RiseupVPN automatic protection remains
+  unsupported. The Windows VPN error popup truncates its message. Both are
+  recorded as limitations for future correction; the approved installer was
+  not modified.
+- **Android:** owner-reported manual acceptance passed **11/11**.
+- **Android-to-Linux Wi-Fi sync:** passed after a manual firewalld adjustment
+  on the Linux host (TCP 46318; see `LOCAL-SYNC.md`).
+- **Android production signature matches RC15:**
+  `android-15/apksigner verify --verbose --print-certs` passed with APK
+  Signature Scheme v3. RC16 signer certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d` and DN
+  `CN=Randall Coulter, O=Aevora Browser` are identical to RC15. RC16 is
+  package `org.aevora.browser`, versionCode 35, versionName `1.0.0-rc16`,
+  label `Aevora`; RC15 was versionCode 34, versionName `1.0.0-rc15`. APK
+  assets `youtube.js` and `consent.js` match `desktop/` byte-for-byte.
+  Signed APK SHA-256:
+  `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`.
+- **Preservation:** approved AppImage
+  `d2043f01c64df3a6e30c6f0b8d5a5d99b69b8ff1e4be2d1a9c4400c068681087`, Windows
+  installer `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`
+  and the rollback AppImage (`170bde25…`) were not rebuilt or changed. RC15
+  artifacts still verify against `../v130/SHA256SUMS-rc15`.
+- **Release artifacts:** all four artifacts verified; `../v130/SHA256SUMS` now
+  lists the AppImage, Windows x64 installer, Android APK and Source.zip. The
+  Source.zip SHA-256 is in `../v130/SHA256SUMS`; no digest of Source.zip is
+  written inside the archive itself.
+- **Publication:** GitHub RC16 release notes and the five-asset list are
+  prepared; nothing was published or pushed and no stable release was made.
 
 ## 2027-01-01 Linux approval and freeze
 
@@ -48,7 +83,7 @@ the owner's RC15 manual acceptance is preserved in `RC15-TEST-REPORT.md`.
 | Android JVM | `AiSitesTest`, `LoginTest`, `PasswordDataTest`, `TrackerTest` | Pass |
 | Desktop packaging | `bash build-linux.sh` (AppImage build, file verification, packaged offscreen self-test) | Pass |
 | Windows packaging | NSIS build, 7-Zip listing, Wine install/upgrade/uninstall | Pass |
-| Android packaging | `javac`, `d8`, `aapt2`, `zipalign`, badging check of unsigned aligned APK | Pass; production signing blocked (password unavailable) |
+| Android packaging | `javac`, `d8`, `aapt2`, `zipalign`, badging check; signed APK `apksigner` verification | Pass; production signature matches RC15 |
 
 ### Fixture updates required by RC16 behavior
 
@@ -375,11 +410,11 @@ printing/preview/Save as PDF are pending.
 - Linux AppImage was built and its packaged offscreen self-test passed.
   The existing installed RC15 package was not overwritten; no package was
   published.
-- Android production-signed APK upgrade from RC15 was not performed because
-  signing is blocked on the keystore password. The unsigned aligned APK
-  reports `package: name='org.aevora.browser' versionCode='35'
+- Android production-signed APK verification: the signed APK reports
+  `package: name='org.aevora.browser' versionCode='35'
   versionName='1.0.0-rc16'`, `application-label:'Aevora'`, minSdk 28,
-  targetSdk 35.
+  targetSdk 35; its signer certificate matches RC15. Owner-reported manual
+  acceptance passed 11/11.
 
 ## Performance measurements on the build host
 
@@ -564,9 +599,8 @@ large (~476 MiB PSS with one tab in this profile).
   errors caught; duplicate JS print requests throttled.
 - Remaining limits: same-user malware can access unlocked memory, worker
   socket or OS credential store while logged in; helper lock file/root daemon
-  behavior on a multi-user machine needs manual validation; Android build is
-  unsigned pending terminal signing; Windows installer is unsigned and
-  native Windows/printing not manually tested; no independent audit.
+  behavior on a multi-user machine needs manual validation; Windows installer
+  is unsigned; no independent audit.
 
 ## Artifact verification
 
@@ -1094,39 +1128,57 @@ approved before running.
   new Android print methods (`android.print.PrintManager` and WebView print
   adapter calls); the test now extracts through `closeTab` only (stops at
   `printFilter`), and reran RC=0. No production Java check was weakened.
-- Android printing code compiles with the real Android SDK; actual device print
-  preview/Save as PDF/physical printer, PIN UI, background stability, live
-  YouTube and signed upgrade-over-RC15 were not run (no adb/emulator/device).
-- Production signing blocked: keystore `~/.local/share/aevora-signing/android-release.p12`
-  exists, expected certificate SHA-256
-  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d`; password
-  was unavailable (`AEVORA_KEY_PASS` unset). No replacement key was created
-  and `../v130/Aevora-1.0.0-rc16-Android.apk` was not created. Run
-  `bash sign-android-release.sh` in a local terminal.
+- Android printing code compiles with the real Android SDK. Owner-reported
+  Android manual acceptance passed 11/11 on 2027-01-01.
+- Production signing completed with the original keystore. Signed APK
+  `../v130/Aevora-1.0.0-rc16-Android.apk` verifies with `apksigner` (v3
+  scheme); signer certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d` matches
+  RC15. Signed APK SHA-256
+  `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`;
+  `.idsig` SHA-256
+  `f2b8978290c0b3b14a559eef95231144740f0e5345e500166cda13b84ec1a60c`. No
+  replacement key was created.
 
-### Release preparation
+### Release preparation (final)
 
 - Final Source.zip, root `SHA256SUMS` and `../v130/SHA256SUMS` were rebuilt
   from the final tree. The Source archive contains tracked source/docs/tests
   (no runtime, build directories, logs, APKs, EXEs, AppImages, screenshots,
   `.rc16*` folders or secrets); root `SHA256SUMS` covers the source files.
+- `../v130/SHA256SUMS` lists all four final artifacts: approved Linux AppImage,
+  Windows x64 installer, signed Android APK and Source.zip. Verification with
+  `sha256sum -c` passed for all four. The Android `.idsig` is not listed, in
+  line with the RC15 checksum file.
+- Approved installers were not rebuilt: Linux AppImage SHA-256
+  `d2043f01c64df3a6e30c6f0b8d5a5d99b69b8ff1e4be2d1a9c4400c068681087`,
+  Windows installer SHA-256
+  `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`,
+  Android APK SHA-256
+  `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`.
 - No stable release, GitHub publish or RC15 overwrite. RC15 and approved Linux
-  RC16 AppImage (`d2043f…`) remain preserved.
+  RC16 AppImage (`d2043f…`) remain preserved. GitHub release notes and the
+  five-asset list (Windows installer, Linux AppImage, Android APK, Source.zip,
+  `SHA256SUMS`) are prepared but not uploaded.
 
 ## Limits, blocked and skipped items
 
-- Android production signing and device tests are blocked on the local
-  keystore password prompt; an unsigned aligned APK was built
-  (`0394048b…`) for build/badging/fixture checks, but no signed Android
-  artifact was produced here and it is not placed in `../v130`.
+- Final owner-reported manual acceptance: Linux 13/13 (+117/117 automated live
+  VPN checks), Windows 14/14 with automatic VPN protection disabled, Android
+  11/11. Per-check logs for the owner manual runs are not stored here.
+- Windows RiseupVPN automatic protection remains unsupported (detection/link
+  only, fail-closed), and the Windows VPN error popup truncates its message.
+  Both are documented for future correction; the approved Windows installer
+  was not modified.
 - The RiseupVPN isolated helper was installed through the browser UI and
   live-tested on 2026-12-30 (113/113 checks); the final packaged AppImage
   runtime test passed 131/131 checks. An actual Linux reboot was not run. WireGuard helper live activation
   was not run (requires separate approval); only unprivileged netns tests
   passed for WireGuard.
 - PrivadoVPN Windows app path was not live-tested with real PrivadoVPN,
-  network or leak checks; only fake-MCP/fake-adapter tests passed. Linux has
-  no official PrivadoVPN app; Android has no torrent engine.
+  network or leak checks; fake-MCP/fake-adapter tests passed and Windows manual
+  acceptance ran with automatic VPN protection disabled. Linux has no official
+  PrivadoVPN app; Android has no torrent engine.
 - The isolated RiseupVPN namespace prototype was live-tested with the real
   package, tunnel, leak, crash-recovery and cleanup checks (115/115 passed).
   The production isolated RiseupVPN Linux path was installed through the UI
@@ -1144,17 +1196,18 @@ approved before running.
   `VPN.md`.
 - No native OpenVPN support in RC16; documented and rejected with a clear
   error.
-- Physical printer/CUPS hardware tests, native Windows manual tests, real
-  Microsoft Defender runtime scans and Android device print/password/background
-  tests were not performed. The final Windows installer passed Wine
-  install/upgrade/uninstall and Windows-Python smoke tests; Android unsigned
-  build passed JVM/source fixtures only.
+- Physical printer/CUPS hardware tests were not part of this automated run.
+  Owner-reported manual acceptance covered Linux 13/13, Windows 14/14 (automatic
+  VPN protection disabled) and Android 11/11. The final Windows installer also
+  passed Wine install/upgrade/uninstall and Windows-Python smoke tests; the
+  signed Android APK also passed JVM/source fixture checks and signature
+  verification.
 - Download Shield: Windows Defender path is integrated in the final Windows
-  installer and passed simulated fake-`MpCmdRun.exe` checks, but real Windows
-  Defender runtime behavior was not tested. Android Download Shield is not
-  implemented (no supported local scanning API; Play Protect/third-party SDK
-  options documented in `DOWNLOAD-SHIELD.md`); Android RC16 was built unsigned
-  only.
+  installer and passed simulated fake-`MpCmdRun.exe` checks; per-check Windows
+  Defender runtime output is not separately logged. Android Download Shield is
+  not implemented (no supported local scanning API; Play Protect/third-party
+  SDK options documented in `DOWNLOAD-SHIELD.md`); the Android RC16 APK is
+  production-signed.
 - Download Shield signature database was updated with approval to 2026-12-31
   (28227) in the follow-up above, and shared `clamav-daemon` was enabled and
   live-tested. The Windows Defender path remains runtime-untested (simulated

@@ -21,6 +21,8 @@ First sync combines bookmarks, keeping the host’s titles and common settings w
 
 Both devices need direct access to one another. Guest Wi-Fi isolation, a VPN, different subnets or firewall rules can interrupt sync. Supported host addresses start with 10., 192.168. or 172.16 through 172.31. If the desktop address changes restart Aevora, reopen Local sync, update the address if offered, and leave and rejoin on clients using the refreshed code. Avoid running two hosts with the same profile. Keep the desktop awake.
 
+On a Linux host with firewalld, the host firewall must allow the desktop listener on TCP 46318 on the trusted network. Android-to-Linux Wi-Fi sync passed on 2027-01-01 after a manual firewalld adjustment. Automatic local sync firewall configuration is a future roadmap item.
+
 ## Source additions
 
 Use the 0.5.0 build environment with Segno 1.6.6 added to the desktop runtime. The Android build adds ZXing Core 3.5.3 in zxing.jar (Apache 2.0) and the Scan and Local classes. The example signing key is excluded. For interop testing, compile Vault.java, Local.java and LocalInterop.java to javacheck with json.jar and zxing.jar on the classpath. Run local_test.py with desktop dependencies. The test uses a temporary pairing code and loopback only. The desktop pair_test.py test likewise allows loopback only in the test process when no private interface is exposed.

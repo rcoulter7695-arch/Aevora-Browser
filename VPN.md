@@ -13,10 +13,12 @@ continue-without-VPN option is hidden in the Windows UI and rejected by the
 controller, because that fallback requires the isolated Linux RiseupVPN
 worker. `rc16_privado_app_test.py`, `rc16_riseup_app_test.py`, `rc16_vpn_test.py`,
 `rc16_isolated_riseup_test.py` and `rc16_acceptance_test.py` passed after these
-changes. Real PrivadoVPN/Windows network and leak tests remain pending, and
-there is still no claim of Windows isolation. The Android RC16 APK was built
-unsigned/aligned (`org.aevora.browser`, versionCode 35); Android has no torrent
-engine and production signing/device testing remain pending.
+changes. Real PrivadoVPN/Windows network and leak tests are not claimed, and
+there is still no claim of Windows isolation. The Android RC16 APK is
+production-signed (`org.aevora.browser`, versionCode 35; signature matches
+RC15) and passed owner-reported manual acceptance 11/11; Android has no torrent
+engine. Windows RiseupVPN automatic protection remains unsupported, and the
+Windows VPN error popup truncates its message.
 
 RC16 adds provider-independent WireGuard torrent protection on Linux x86-64.
 Aevora accepts a validated WireGuard configuration from any compatible
@@ -824,6 +826,13 @@ provider terms. Bundling any app would require separate review and permission.
 
 ## Limits and manual checks
 
+- Owner-reported manual acceptance on Windows passed 14/14 on 2027-01-01 with
+  automatic VPN protection disabled. Windows RiseupVPN automatic protection
+  remains **unsupported**: the official Windows app has no kill switch or
+  Linux-style local API, so RiseupVPN on Windows detects/links only and fails
+  closed. The Windows VPN error popup also truncates its message; both limits
+  are documented for future correction. No verified Windows kill switch is
+  claimed.
 - Linux protected torrents use either the preferred separately installed
   RiseupVPN isolated namespace helper (installed through the UI and live-tested
   2026-12-30, 113/113 checks) or the isolated WireGuard helper (root approval
