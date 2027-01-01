@@ -570,6 +570,10 @@ large (~476 MiB PSS with one tab in this profile).
 
 ## Artifact verification
 
+> Historical 2026-12-30 snapshot. Final RC16 artifacts and verification are in
+> the "2027-01-01 Windows, Android and release verification" section above and
+> in `../v130/SHA256SUMS`.
+
 The Linux AppImage was rebuilt on 2026-12-30 from final synced sources; the
 Windows installer, Android APK and source archive were not rebuilt in this turn
 and must be rebuilt before publishing. Nothing was published; RC15 was not
@@ -736,8 +740,9 @@ Download Shield build `9381d30d…` was superseded by the final rebuild below
 (SHA-256 `32dbdc4b0cc36376fe3e42fd438e3e0b9ce9680d7672d35729f8e941859082f1`).
 The previous accepted AppImage remains in `.rc16-rollback-203644/` with SHA-256
 `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`.
-Windows Defender and Android behavior were not runtime-tested; Windows and
-Android artifacts were not rebuilt.
+Windows Defender and Android behavior were not runtime-tested at that time;
+Windows and Android artifacts were not rebuilt then (final 2027-01-01 builds
+and checks are in the section above).
 
 ## RC16 final security and performance checks (2026-12-31)
 
@@ -907,8 +912,9 @@ run produced 150/150 video frames with 0 dropped frames.
   The accepted rollback copy remains `.rc16-rollback-203644/Aevora-1.0.0-rc16-x86_64.AppImage`
   with SHA-256 `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`.
   RC15 was not overwritten and RC16 was not published. Windows/Android were
-  not rebuilt by design; Windows Defender, Android Download Shield and live
-  freshclam update remain untested.
+  not rebuilt at that time; see the final 2027-01-01 section for the rebuilt
+  Windows installer, unsigned Android build, simulated Defender checks and
+  Android Download Shield status.
 
 ## 2026-12-31 follow-up verification (smart VPN, YouTube packaged, Download Shield, final AppImage)
 
@@ -1006,13 +1012,113 @@ approved before running.
   resources removed and AppImage mount removed. The earlier full packaged run
   `pkg-live-173453` passed 131/131 checks on the immediately preceding build.
 - Limits: actual Linux reboot was not performed (controller and app restart
-  were used); Windows/Android/Source.zip artifacts were not rebuilt; no
-  publish and no RC15 overwrite.
+  were used); Windows/Android/Source.zip artifacts were not rebuilt at that
+  time (final builds are in the 2027-01-01 section above); no publish and no
+  RC15 overwrite.
+
+## 2027-01-01 Windows, Android and release verification
+
+### Windows final installer
+
+- Built `../v130/Aevora-1.0.0-rc16-Windows-x64.exe` from `.rc16-live/win-stage`
+  with the synced RC16 sources and `pypdf` 7.4.2 / `pypdfium2` 5.16.1
+  (`pypdfium2_raw/pdfium.dll`). Regenerated `files.nsh` from the staging tree
+  (5,785 entries) and ran NSIS (`makensis` RC=0; log
+  `.rc16-live/logs/win-build-20270101-final.log`). Final SHA-256
+  `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`, size
+  245,825,948 bytes. 7-Zip listing confirmed the new modules
+  (`.rc16-live/logs/win-archive-final-20270101.txt`).
+- Wine final cycle in `.rc16-live/wine-prefix-rc16`: RC15 silent install RC=0;
+  profile marker written; final RC16 silent upgrade RC=0, all checked files
+  matched `win/` (`vpn.py`, `transfers.py`, `download_shield.py`, `aegis.py`,
+  `printing.py`, `credential_store.py`, `privado_app.py`, `riseup_app.py`,
+  `youtube.js`), `pdfium.dll` present, marker preserved, Start-menu shortcuts
+  present; ARP showed `DisplayName=Aevora Browser`, `DisplayVersion=1.0.0-rc16`,
+  Publisher `Randall Coulter`, correct install location. Silent uninstall RC=0:
+  install folder, shortcuts and ARP key removed; profile marker preserved.
+  Logs: `.rc16-live/logs/wine-final-*-20270101.log`.
+- Windows Python 3.12.10 under Wine: `pypdf` imported 7.4.2; `pypdfium2`
+  rendered a generated PDF to 200x200 with bundled `pdfium.dll`; DPAPI
+  encrypt/decrypt round trip passed; PyQt6 + `printing.py` offscreen import and
+  page-range parse passed. Logs: `wine-python-pdf-20270101.log`,
+  `wine-python-dpapi-20270101.log`, `wine-python-printing-20270101.log`
+  (all RC=0 after harness fixes noted below).
+- Windows-source feature suites with `PYTHONPATH=win:AppDir/usr/app` and bundled
+  Python/offscreen Qt: `rc16_printing_test.py`, `rc16_password_test.py`,
+  `rc16_final_usability_test.py`, `youtube_test.py`, `torrent_recovery_test.py`,
+  `download_shield_test.py`, `rc16_privado_app_test.py`,
+  `rc16_riseup_app_test.py`, `rc16_vpn_test.py`, `source_sync_test.py` all RC=0;
+  focused `rc16_windows_defender_test.py` RC=0. Log:
+  `.rc16-live/logs/windows-feature-tests-final-20270101.log`
+  (`WINDOWS_FINAL_FAILURES=0`). These are shared-source fixtures, not native
+  Windows GUI acceptance.
+- Windows failure-mode/label checks: `rc16_privado_app_test.py` now asserts
+  `ctl.failure_mode() == 'pause'`, `set_failure_mode('continue', confirmed=True)`
+  raises, the Windows VPN panel has no continue option, and the Transfers
+  summary says `PrivadoVPN app connected` / `not an OS kill switch`.
+  `rc16_isolated_riseup_test.py` and `rc16_acceptance_test.py` still pass on
+  Linux; the Linux continue-without-VPN path was not removed.
+- Intermediate failures during this verification, all fixed in test harness or
+  test extraction without weakening production checks: (1) the Defender test
+  first raised `NotImplementedError: cannot instantiate 'WindowsPath'` after
+  monkeypatching `os.name='nt'`; fixed with `PosixPath` and restoring
+  `ds.Path`, rerun RC=0; (2) Wine printing smoke first raised
+  `QtWebEngineWidgets must be imported or Qt.AA_ShareOpenGLContexts must be set`;
+  fixed by setting `AA_ShareOpenGLContexts` before `QApplication`, rerun RC=0;
+  (3) an initial second build hash `4e89dbf0…` was superseded by the final
+  build `3e20d01d…` after adding the Windows-only failure-mode guard, and the
+  final installer was re-tested.
+
+### Android RC16
+
+- `javac`, `d8`, `aapt2 compile`, `aapt2 link`, `zip` and `zipalign` all RC=0
+  (log `.rc16-live/logs/android-build-20270101.log`). Badging:
+  `package: name='org.aevora.browser' versionCode='35' versionName='1.0.0-rc16'`,
+  `sdkVersion:'28'`, `targetSdkVersion:'35'`, `application-label:'Aevora'`,
+  launchable activity `org.aegis.preview.Main`; no debuggable flag. RC15
+  badging was `org.aevora.browser` versionCode 34 / `1.0.0-rc15`, so versionCode
+  increases and the application ID is preserved. APK `assets/youtube.js` and
+  `assets/consent.js` match `desktop/` byte-for-byte.
+- Unsigned aligned APK SHA-256
+  `0394048b31b0f0783e6eb5cbe0c17843559ea0786d68e7a51bb9aee3775a9355`
+  (`.rc16-live/Android-1.0.0-rc16-unsigned-aligned.apk`; not a release artifact).
+- JVM tests RC=0: `AiSitesTest`, `LoginTest`, `PasswordDataTest`, `QuickTest`,
+  `ResumeTest`, `ShelfTest`, `TrackerTest`, `VideoLinkTest`. `ReleaseTest`
+  failed with `ArrayIndexOutOfBoundsException` at `desktop/channel.txt`
+  `split(" ")[1]` because this local channel file has no public-key fixture and
+  `aegis.feed`/`expired` are absent; it was not counted as a pass.
+- Fixture tests RC=0: `android_session_test.py`, `tab-test.py`, `node
+  video-test.cjs`, `mobile_filter_test.py` (log
+  `.rc16-live/logs/android-tests-20270101.log`). `tab-test.py` first failed
+  with 8 compile errors because its extracted method range now included the
+  new Android print methods (`android.print.PrintManager` and WebView print
+  adapter calls); the test now extracts through `closeTab` only (stops at
+  `printFilter`), and reran RC=0. No production Java check was weakened.
+- Android printing code compiles with the real Android SDK; actual device print
+  preview/Save as PDF/physical printer, PIN UI, background stability, live
+  YouTube and signed upgrade-over-RC15 were not run (no adb/emulator/device).
+- Production signing blocked: keystore `~/.local/share/aevora-signing/android-release.p12`
+  exists, expected certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d`; password
+  was unavailable (`AEVORA_KEY_PASS` unset). No replacement key was created
+  and `../v130/Aevora-1.0.0-rc16-Android.apk` was not created. Run
+  `bash sign-android-release.sh` in a local terminal.
+
+### Release preparation
+
+- Final Source.zip, root `SHA256SUMS` and `../v130/SHA256SUMS` were rebuilt
+  from the final tree. The Source archive contains tracked source/docs/tests
+  (no runtime, build directories, logs, APKs, EXEs, AppImages, screenshots,
+  `.rc16*` folders or secrets); root `SHA256SUMS` covers the source files.
+- No stable release, GitHub publish or RC15 overwrite. RC15 and approved Linux
+  RC16 AppImage (`d2043f…`) remain preserved.
 
 ## Limits, blocked and skipped items
 
-- Android production signing/APK and device tests are blocked on the local
-  keystore password prompt; no signed Android artifact was produced here.
+- Android production signing and device tests are blocked on the local
+  keystore password prompt; an unsigned aligned APK was built
+  (`0394048b…`) for build/badging/fixture checks, but no signed Android
+  artifact was produced here and it is not placed in `../v130`.
 - The RiseupVPN isolated helper was installed through the browser UI and
   live-tested on 2026-12-30 (113/113 checks); the final packaged AppImage
   runtime test passed 131/131 checks. An actual Linux reboot was not run. WireGuard helper live activation
@@ -1038,16 +1144,21 @@ approved before running.
   `VPN.md`.
 - No native OpenVPN support in RC16; documented and rejected with a clear
   error.
-- Physical printer/CUPS hardware tests, native Windows tests, and Android
-  device print/password tests were not performed.
-- Download Shield: Windows Defender path and MpCmdRun integration are source-
-  implemented but not runtime-tested on Linux; Windows installer was not
-  rebuilt. Android Download Shield is not implemented (no supported local
-  scanning API; Play Protect/third-party SDK options documented in
-  `DOWNLOAD-SHIELD.md`); Android APK was not rebuilt.
+- Physical printer/CUPS hardware tests, native Windows manual tests, real
+  Microsoft Defender runtime scans and Android device print/password/background
+  tests were not performed. The final Windows installer passed Wine
+  install/upgrade/uninstall and Windows-Python smoke tests; Android unsigned
+  build passed JVM/source fixtures only.
+- Download Shield: Windows Defender path is integrated in the final Windows
+  installer and passed simulated fake-`MpCmdRun.exe` checks, but real Windows
+  Defender runtime behavior was not tested. Android Download Shield is not
+  implemented (no supported local scanning API; Play Protect/third-party SDK
+  options documented in `DOWNLOAD-SHIELD.md`); Android RC16 was built unsigned
+  only.
 - Download Shield signature database was updated with approval to 2026-12-31
   (28227) in the follow-up above, and shared `clamav-daemon` was enabled and
-  live-tested. The Windows Defender path and Android Download Shield remain
-  runtime-untested, and automatic updates still require explicit approval when
-  the system database directory is not user-writable.
+  live-tested. The Windows Defender path remains runtime-untested (simulated
+  checks only), Android Download Shield is not implemented, and automatic
+  updates still require explicit approval when the system database directory is
+  not user-writable.
 - No GitHub publish, no stable release, no overwrite of installed RC15.

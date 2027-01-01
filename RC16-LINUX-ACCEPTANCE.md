@@ -42,8 +42,10 @@ prerelease and RC16 was not released as stable.
 ## Source checkpoint
 
 - Local Git commit/tag: `rc16-linux-approved-20270101` (no push, no publish).
-- No Linux source changes were introduced after this freeze; later work is
-  restricted to Windows/Android/release metadata and platform documentation.
+- The approved Linux AppImage was not changed or rebuilt after this freeze.
+  Later shared-source edits are platform-conditional Windows VPN wording and
+  failure-mode guards, the Android tab-test extraction fix, and release
+  metadata/docs; the Linux runtime path was not changed.
 
 ## Limits preserved from the Linux test report
 

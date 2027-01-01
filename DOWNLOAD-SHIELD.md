@@ -155,17 +155,20 @@ Investigated 2026-12-31 on the build host:
   never uploads files itself (Defender cloud protection is a Windows policy
   setting outside Aevora's control). ClamAV is available as an optional
   fallback with a separately installed ClamAV database (`AEVORA_CLAMAV_DIR`,
-  Program Files/ProgramData ClamAV paths or user `.clamav`). Windows source is
-  synced, but the Windows installer was not rebuilt or tested in this phase;
-  Windows runtime testing is still required.
+  Program Files/ProgramData ClamAV paths or user `.clamav`). The Windows
+  installer was rebuilt on 2027-01-01 and includes the Download Shield files.
+  Focused Defender checks with a fake `MpCmdRun.exe` passed (detection,
+  clean/threat/timeout/error results, update command and UI label), but native
+  Windows Defender runtime scanning is still required and untested.
 - **Android:** no supported built-in local file-scanning API is available to a
   browser app. Google Play Protect is a system/cloud service without a general
   local scan API; third-party AV SDKs are often proprietary, may upload files
   or require paid licenses; ClamAV has no official maintained Android build.
-  Android changes and APK rebuild were deferred in this phase. Android
-  protections remain app sandboxing, guarded browsing and system Play Protect;
-  any future Android Download Shield needs a separate design and privacy
-  review before adding an SDK or cloud check.
+  Download Shield is not implemented on Android in RC16. Android RC16 was
+  built unsigned/aligned for checks; signing and device tests remain pending.
+  Android protections remain app sandboxing, guarded browsing and system Play
+  Protect; any future Android Download Shield needs a separate design and
+  privacy review before adding an SDK or cloud check.
 - No system package installation was performed. In the 2026-12-31 follow-up,
   approved `freshclam` updated the database and approved `systemctl enable --now
   clamav-daemon` enabled the shared service. Installing ClamAV on another Linux
@@ -194,6 +197,11 @@ Investigated 2026-12-31 on the build host:
   `.rc16-rollback-203644/Aevora-1.0.0-rc16-x86_64.AppImage`. The new Linux
   AppImage includes Download Shield; RC15 is not overwritten and RC16 is not
   published.
+- Windows final build (2027-01-01): `download_shield.py`, `malware_hashes.txt`
+  and `download_blocklist.txt` are in the 7-Zip listing of
+  `../v130/Aevora-1.0.0-rc16-Windows-x64.exe`; `download_shield_test.py` and
+  `rc16_windows_defender_test.py` passed against `win/` sources. These are
+  fixture/simulated checks, not native Windows Defender runtime verification.
 
 ### Follow-up live verification (2026-12-31)
 
@@ -233,5 +241,8 @@ Investigated 2026-12-31 on the build host:
   serialized in one worker. With the shared `clamd` service active, only the
   daemon holds the database (~984 MiB measured); the client uses ~18.5 MiB.
   Windows Defender and Android behavior remain runtime-untested.
-- Microsoft Defender and Android behavior were not runtime-tested in this
-  phase. The Windows and Android artifacts were not rebuilt.
+- Microsoft Defender integration is in the rebuilt Windows installer but only
+  simulated checks have run; real Defender scanning, permissions and
+  quarantine behavior were not tested on Windows. Android Download Shield is
+  not implemented; the RC16 Android APK was built unsigned and is not signed or
+  device-tested.

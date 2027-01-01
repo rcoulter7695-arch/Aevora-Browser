@@ -1785,7 +1785,10 @@ class Transfers(QDialog):
                 st=getattr(self.vpn_controller,'status',{}) or {}
                 server=st.get('location') or st.get('server') or ''
                 self.option_note.setText('VPN protection restored'+((' on '+server) if server else '')+'. Torrents resumed; partial files preserved.')
-                self._update_vpn_summary('Protected — VPN and kill switch active','#9ff0c0')
+                if kind == 'privado-app':
+                    self._update_vpn_summary('Protected — PrivadoVPN app connected; torrents bound to its adapter (not an OS kill switch)','#9ff0c0')
+                else:
+                    self._update_vpn_summary('Protected — VPN and kill switch active','#9ff0c0')
             elif state=='PROTECTED':
                 self._vpn_outage_handled=False
         self._last_vpn_state=state

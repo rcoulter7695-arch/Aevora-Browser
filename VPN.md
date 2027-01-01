@@ -1,6 +1,22 @@
 # Torrent VPN protection in RC16
 
-Updated: 2026-12-28
+Updated: 2027-01-01
+
+## Final RC16 build update (2027-01-01)
+
+The RC16 Windows x64 installer was rebuilt with the current shared sources
+(SHA-256 `3e20d01dd8bb041cc6f902cb62d06e7910f4908fa20e0295d233077618361609`).
+The Windows PrivadoVPN summary and Settings note now state that torrent traffic
+is bound to the adapter only and is **not an OS kill switch or isolation**.
+Windows failure mode is pause and reconnect only: the
+continue-without-VPN option is hidden in the Windows UI and rejected by the
+controller, because that fallback requires the isolated Linux RiseupVPN
+worker. `rc16_privado_app_test.py`, `rc16_riseup_app_test.py`, `rc16_vpn_test.py`,
+`rc16_isolated_riseup_test.py` and `rc16_acceptance_test.py` passed after these
+changes. Real PrivadoVPN/Windows network and leak tests remain pending, and
+there is still no claim of Windows isolation. The Android RC16 APK was built
+unsigned/aligned (`org.aevora.browser`, versionCode 35); Android has no torrent
+engine and production signing/device testing remain pending.
 
 RC16 adds provider-independent WireGuard torrent protection on Linux x86-64.
 Aevora accepts a validated WireGuard configuration from any compatible
@@ -447,7 +463,10 @@ MCP HTTP server, fake adapter lookup and injected launcher. They verify
 detection, official links, launch, automatic connect, manual fallback,
 ownership, fail-closed start, pause/resume, reconnect, adapter checks and
 Windows torrent session binding options. They do not prove real network
-isolation.
+isolation. Final 2027-01-01 status: the rebuilt installer contains this source;
+the Windows label/failure-mode assertions pass (pause only, no continue option,
+summary says `not an OS kill switch`); no live PrivadoVPN network/leak test was
+performed.
 
 Before relying on the Windows app path, perform this manual live test on
 Windows:
@@ -485,10 +504,14 @@ describing the Windows app path as verified.
 
 ### Security boundary and limits of the Windows app path
 
-- Windows has no per-process Linux-style network namespace. Aevora's isolation
-  here is the libtorrent IPv4 binding to the PrivadoVPN adapter plus continuous
+- Windows has no per-process Linux-style network namespace. Aevora's protection
+  here is libtorrent IPv4 binding to the PrivadoVPN adapter plus continuous
   status/adapter verification, fail-closed pause/stop, and the provider app's
-  own VPN. It is not a kernel firewall kill switch like the Linux helper.
+  own VPN. It is not isolation or a kernel firewall kill switch like the Linux
+  helper. The final RC16 UI summary says `torrents bound to its adapter (not an
+  OS kill switch)`, and Windows failure mode is pause/reconnect only;
+  continue-without-VPN is hidden/rejected on Windows and remains limited to the
+  isolated Linux RiseupVPN worker.
 - The browser and other apps are not controlled by Aevora. PrivadoVPN applies
   its own system tunnel/kill-switch settings; Aevora does not change them and
   does not claim your browser IP is hidden.
@@ -727,8 +750,9 @@ actual Linux reboot was not performed.
   9/9 in `.rc16-live/acceptance/homepage-live-203644`.
 - **Limits:** actual Linux reboot was not performed; signed-in YouTube ads
   were not tested because no account/cookies were available; Windows,
-  Android and Source.zip artifacts were not rebuilt for these final
-  corrections; RC15 was not overwritten and RC16 was not published.
+  Android and Source.zip artifacts were not rebuilt at that time (the final
+  2027-01-01 builds are recorded in the update above and in
+  `RC16-TEST-REPORT.md`); RC15 was not overwritten and RC16 was not published.
 
 ### Smart server selection and live gateway checks (2026-12-31)
 
@@ -804,11 +828,14 @@ provider terms. Bundling any app would require separate review and permission.
   RiseupVPN isolated namespace helper (installed through the UI and live-tested
   2026-12-30, 113/113 checks) or the isolated WireGuard helper (root approval
   needed). Windows protected torrents use the installed PrivadoVPN app through
-  its official local MCP control; this Windows path is implemented but **not
+  its official local MCP control; the final Windows installer includes this
+  path, but it is adapter binding only (not isolation/OS kill switch) and **not
   live-verified** with real network/leak tests (see checklist above). Windows
-  RiseupVPN has no kill switch and fails closed. Windows users can instead use
-  explicit Unprotected mode. Android has no torrent engine. Linux has no
-  official PrivadoVPN app, so that app method is unavailable there.
+  failure mode is pause/reconnect only; continue-without-VPN is hidden and
+  rejected there. Windows RiseupVPN has no kill switch and fails closed. Windows
+  users can instead use explicit Unprotected mode. Android has no torrent
+  engine. Linux has no official PrivadoVPN app, so that app method is
+  unavailable there.
 - Aevora cannot verify a provider account's plan; provider servers enforce
   it. The Proton paid checkbox is a user confirmation, not an account check.
   Aevora does not bypass PrivadoVPN Free/Premium limits or RiseupVPN limits;

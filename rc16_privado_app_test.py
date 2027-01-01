@@ -36,6 +36,7 @@ from privado_app import (PrivadoAppController, PrivadoAppError, PrivadoMcpClient
                          official_download_url, parse_vpn_status, PRIVADO_DOWNLOAD_URLS,
                          PRIVADO_REQUIRED_TOOLS)
 from vpn import VpnController, VpnError, PRIVADO_DOWNLOAD_URLS as VPN_DOWNLOAD_URLS
+import vpn as vpn_mod
 from transfers import Transfers, parameters
 
 
@@ -589,6 +590,14 @@ try:
     ctl = VpnController(settings=settings, platform='windows', privado_app=appctl,
                         prompt=lambda kind, msg: prompts.append((kind, msg)) or False)
     assert ctl.backend() == 'privado-app'
+    assert ctl.failure_mode() == 'pause'
+    err = expect(VpnError, ctl.set_failure_mode, 'continue', confirmed=True)
+    assert 'isolated Linux VPN worker' in str(err)
+    panel_win = vpn_mod.VpnPanel(ctl)
+    panel_win.timer.stop()
+    assert panel_win.failure_combo.findData('continue') == -1
+    assert panel_win.failure_combo.findData('pause') >= 0
+    panel_win.deleteLater()
     assert ctl.ensure_protected() == 'PROTECTED'
     assert ctl.active_backend == 'privado-app' and ctl.app_adapter_ip() == '10.88.0.2'
     assert ctl.poll_status() == 'PROTECTED' and ctl.state == 'PROTECTED'
@@ -783,6 +792,8 @@ try:
     stub.state = 'PROTECTED'
     t._check_vpn()
     assert h.resumes == 1 and not t._vpn_paused_ids and 'restored' in t.option_note.text().lower()
+    assert 'PrivadoVPN app connected' in t.vpn_summary.text()
+    assert 'not an OS kill switch' in t.vpn_summary.text()
     # Switching to unprotected while a protected torrent is active is refused.
     stub.protected = False
     error = expect(VpnError, t.start, p, folder, 'Protected Switch', source=magnet)

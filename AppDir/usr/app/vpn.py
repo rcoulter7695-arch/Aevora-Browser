@@ -795,6 +795,8 @@ class VpnController(QObject):
 
     def failure_mode(self):
         """VPN loss policy: default 'pause', or 'continue' with saved consent."""
+        if self.platform == 'windows':
+            return 'pause'
         value = self.settings.value('vpn/failureMode', 'pause', type=str) or 'pause'
         if value != 'continue':
             return 'pause'
@@ -808,6 +810,9 @@ class VpnController(QObject):
     def set_failure_mode(self, mode, confirmed=False):
         if mode not in ('pause', 'continue'):
             raise VpnError('Unknown VPN failure mode.')
+        if mode == 'continue' and self.platform == 'windows':
+            raise VpnError('Continue without VPN is only available with the isolated Linux VPN worker. '
+                           'Windows pauses torrents and reconnects.')
         if mode == 'continue' and not confirmed:
             raise VpnError('Explicit consent is required before downloads can continue without VPN '
                            'protection. Your public IP address and torrent traffic would be exposed.')
@@ -1607,12 +1612,17 @@ class VpnPanel(QGroupBox):
         grid.addWidget(self.failure_label, 2, 0)
         self.failure_combo = QComboBox()
         self.failure_combo.addItem('Pause downloads and reconnect securely (default)', 'pause')
-        self.failure_combo.addItem('Continue downloads without VPN protection', 'continue')
-        self.failure_combo.setToolTip('Default: pause torrents and keep partial files until the VPN '
-                                      'reconnects securely. The second mode continues downloads '
-                                      'without VPN protection after an explicit public-IP-exposure '
-                                      'warning and consent, and restores protected mode automatically '
-                                      'when the VPN reconnects.')
+        if getattr(controller, 'platform', 'linux') == 'windows':
+            self.failure_combo.setToolTip('Windows pauses torrents and keeps partial files until protection '
+                                          'is restored. Continue-without-VPN is only available with the '
+                                          'isolated Linux VPN worker.')
+        else:
+            self.failure_combo.addItem('Continue downloads without VPN protection', 'continue')
+            self.failure_combo.setToolTip('Default: pause torrents and keep partial files until the VPN '
+                                          'reconnects securely. The second mode continues downloads '
+                                          'without VPN protection after an explicit public-IP-exposure '
+                                          'warning and consent, and restores protected mode automatically '
+                                          'when the VPN reconnects.')
         self.failure_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.failure_combo.setMinimumContentsLength(12)
         failure_index = self.failure_combo.findData(controller.failure_mode())
@@ -1744,7 +1754,7 @@ class VpnPanel(QGroupBox):
         env = detect_proton_environment()
         self.note_group, note_layout = self._section('How protection works')
         self.note = QLabel(
-            ('Windows controls the installed PrivadoVPN app through its official local MCP server. ' if os.name == 'nt' else '')
+            ('Windows controls the installed PrivadoVPN app through its official local MCP server. Torrent traffic is bound to the PrivadoVPN adapter only; this is not a kernel firewall or OS kill switch. ' if os.name == 'nt' else '')
             + ('Proton VPN app detected (left untouched). Proton Free does not allow P2P; paid P2P plans can use a WireGuard config. ' if env['installed'] else '')
             + 'On Linux, RiseupVPN runs inside a separate network namespace with its own nftables kill switch and tunnel-bound torrent worker. The host route and host firewall do not change. Torrents start only after the tunnel and worker are verified. There is no silent host-wide fallback. '
             'Validated WireGuard configs (Proton paid P2P, hide.me, PrivadoVPN, Mullvad, IVPN, AirVPN and others) run in a kill-switched worker. '
@@ -1943,7 +1953,10 @@ class VpnPanel(QGroupBox):
         if not c.protected_mode():
             short = 'Unprotected — torrents use your normal IP'
         elif c.state == 'PROTECTED':
-            short = 'Protected — VPN and kill switch active'
+            if backend == 'privado-app':
+                short = 'Protected — PrivadoVPN app connected; torrents bound to its adapter (not an OS kill switch)'
+            else:
+                short = 'Protected — VPN and kill switch active'
         elif c.state == 'RECONNECTING' and c.failure_mode() == 'continue':
             short = 'Unprotected — VPN lost; downloads continue unprotected (public IP exposed)'
         elif c.state in ('RECONNECTING', 'AUTH_FAILED', 'ERROR'):
