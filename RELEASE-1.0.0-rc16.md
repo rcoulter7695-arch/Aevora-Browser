@@ -5,6 +5,41 @@ the latest public prerelease. No stable release, GitHub release or upload was
 made. Aevora Browser rides on Qt WebEngine and libtorrent; see `NOTICE.txt`
 and `COPYRIGHT.txt`.
 
+## 2026-12-31 follow-up
+
+This follow-up supersedes earlier statements that freshclam and protected VPN
+trials were not run, that the Linux RiseupVPN path was not live-verified, and
+that the packaged test lacked smart server selection.
+
+- **Smart RiseupVPN selection:** dynamic gateway discovery, local profile
+  (`Miami, Montreal` preferred; `California` excluded), reliability memory and
+  saved manual pin, manual switching with partial-file preservation, automatic
+  poor-server recovery, helper `--exclude-location` filtering before building
+  the `gw_v4` allowlists, and packaged **Upgrade Riseup helper…** detection.
+  Live check `smart-vpn-live-183853` passed 91/91: Miami averaged 1533.2 KiB/s
+  and Montreal 1196.5 KiB/s on a 45 s protected Ubuntu torrent; restart kept
+  the profile and pin and passed `--exclude-location California`.
+- **YouTube ads:** packaged `usr/app/youtube.js` matched source (`985b8f…`) and
+  passed 41/41 fixture checks (black-screen/muted fallback, overlay and manual
+  skip, companion pruning, normal video/audio/rate restoration and restart).
+  Real signed-in accounts/cookies and real remote ad inventory were not
+  available.
+- **Download Shield:** local-only staging, URL/redirect/blocklist and known-hash
+  checks, ClamAV (Linux) and Microsoft Defender (Windows) scanning, archive and
+  disguised-file heuristics, quarantine/rescan/restore/delete, completed-torrent
+  scanning, signature-update status and explicit confirmed ClamAV install.
+  Approved live `freshclam` updated the database to 2026-12-31 (28227);
+  `clamav-daemon` was enabled and clean/EICAR shared-service scans passed.
+  See `DOWNLOAD-SHIELD.md` and `RC16-TEST-REPORT.md`.
+- **Final verification:** full suite passed 53 test scripts plus
+  `sync_sources.py --check` (0 failures). Final Linux AppImage SHA-256
+  `37a586be95fff89173570d63ed14a3799a3173ac82283cd39b9792597b38c4d0` passed
+  the packaged offscreen self-test. `pkg-live-185226` passed 116/117 checks
+  with only the restart administrator prompt cancelled; the focused same-image
+  restart recheck `pkg-live-192545` passed 10/10. Rollback AppImage SHA-256
+  `170bde25…` is preserved. Windows, Android and Source.zip artifacts were not
+  rebuilt; nothing was published and RC15 was not overwritten.
+
 ## Highlights
 
 - **Passwords:** master-password or 4+ character PIN unlock on desktop and
@@ -49,10 +84,10 @@ and `COPYRIGHT.txt`.
   and show official links but fail closed for torrents (Windows app has no
   kill switch or Linux-style API; Aevora Android has no torrent engine).
   No bundling, UI automation, credential extraction or formal partnership;
-  Riseup terms/P2P findings and the live EndeavourOS firewall/leak checklist
-  are in `VPN.md`. Automated fake-API/token tests pass; **live Linux
-  package/polkit/network/firewall verification is pending owner approval and
-  not claimed.**
+  Riseup terms/P2P findings and the live EndeavourOS firewall/leak results
+  are in `VPN.md`. Automated fake-API/token tests pass; live Linux
+  package/polkit/network/firewall verification passed on 2026-12-30 and the
+  smart-selection follow-up passed on 2026-12-31 (see the follow-up above).
 - **PrivadoVPN installed-app control (Windows option):** detect the official
   PrivadoVPN Windows app, show the official download page when missing, launch
   it on a torrent request, connect with the official local MCP controls
@@ -200,10 +235,11 @@ and `COPYRIGHT.txt`.
   `bash build-linux.sh`; packaged file verification and packaged offscreen
   self-test passed. SHA-256
   `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`;
-  `../v130/SHA256SUMS` AppImage line updated and verified. The Windows installer,
-  Android APK and source archive were not rebuilt after acceptance changes and
-  predate these sources; rebuild all before publishing. Nothing was published;
-  RC15 was not overwritten.
+  `../v130/SHA256SUMS` AppImage line updated and verified (the later
+  2026-12-31 build `37a586be…` supersedes this digest; see the follow-up above).
+  The Windows installer, Android APK and source archive were not rebuilt after
+  acceptance changes and predate these sources; rebuild all before publishing.
+  Nothing was published; RC15 was not overwritten.
 - Android unsigned aligned APK compiled and badged correctly.
 - Performance (build host, offscreen, 5 runs): before the filter cache,
   median 467 ms window ready and 29–32 ms local page load; after the cache,
@@ -224,10 +260,11 @@ and `COPYRIGHT.txt`.
   tests (including printing and PIN UI) are pending.
 - Root VPN helper installation/live firewall activation was not run without
   user approval; only unprivileged netns and fake-helper tests were run. Live
-  provider P2P testing was not performed.
-- Linux protected torrents use the RiseupVPN app method (implemented,
-  fake-API tested, **not live-verified** with the real package/polkit/
-  network/firewall) or the approved root WireGuard helper. Windows protected
+  provider P2P testing was not performed. The Linux RiseupVPN isolated helper
+  was live-tested on 2026-12-30 and 2026-12-31 with approval; see `VPN.md`.
+- Linux protected torrents use the RiseupVPN app method (implemented and
+  live-verified with the real package/polkit/network/firewall on 2026-12-30 and
+  2026-12-31) or the approved root WireGuard helper. Windows protected
   torrents use the PrivadoVPN app method (implemented, fake-MCP tested, **not
   live-verified** with real PrivadoVPN/network/leak tests) or explicit
   Unprotected mode. RiseupVPN on Windows/Android fails closed; Linux has no

@@ -58,10 +58,14 @@ for name,mime in [('archive.TORRENT','application/octet-stream'),('metadata','ap
 assert not d.timer.isActive()
 with patch.object(QFileDialog,'getSaveFileName',return_value=(tmp.name+'/fixture.txt','')):
     w.view().page().download(QUrl('data:text/plain,hello'),'fixture.txt')
-    for _ in range(50):
+    # Download Shield stages the file and runs the local scanner asynchronously.
+    for _ in range(300):
         QTest.qWait(100)
         if Path(tmp.name,'fixture.txt').exists() and not d.timer.isActive():break
 assert Path(tmp.name,'fixture.txt').read_bytes()==b'hello'
 assert not d.isVisible() and arrow.progress=='done'
-print('WebEngine file, concurrent, unknown size, pause, cancel, complete, panel and torrent routing passed')
+sheets=list(d.shield.records())
+assert sheets and sheets[0]['status']=='No Threats Detected', sheets[:1]
+assert sheets[0]['final_path']==str(Path(tmp.name,'fixture.txt'))
+print('WebEngine file, concurrent, unknown size, pause, cancel, complete, panel, torrent routing and Download Shield staging passed')
 w.close()

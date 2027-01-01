@@ -41,7 +41,7 @@ and are never a silent fallback.
   torrents on loss, reconnects its own session and never stops a user-started
   session. RiseupVPN's built-in Linux firewall is the OS-level kill switch;
   the app is never bundled and no partnership is claimed. See the RiseupVPN
-  section below for platform limits, terms and the pending live test.
+  section below for platform limits, terms and the live test results.
 - **No interference with other VPN apps.** Aevora does not stop, modify or
   route through the Proton VPN app or an independently started RiseupVPN or
   PrivadoVPN session. Its helper only owns the fixed resources
@@ -228,7 +228,7 @@ installed official app and its official Linux control interface.
 
 | Platform | Official RiseupVPN app and control | Aevora RC16 result |
 | --- | --- | --- |
-| **Linux** | Official package `riseup-vpn` (Arch/AUR `riseup-vpn`, Debian `riseup-vpn`, official instructions at `https://help.riseup.net/en/vpn/linux`). Official local web API (`--web-api --web-port`) with token `$TMPDIR/bitmask-token`; built-in `bitmask-root` host firewall. | **Implemented** in `desktop/riseup_app.py`, `desktop/vpn.py` and `desktop/transfers.py`: detection, official download link, automatic launch/connect/verification, reconnect, owned-only disconnect, toggleable protection, and fail-closed torrent gating. Automated tests pass with a fake local API/token/route probe; **live EndeavourOS test with a real package/network/firewall is pending owner approval and not claimed.** |
+| **Linux** | Official package `riseup-vpn` (Arch/AUR `riseup-vpn`, Debian `riseup-vpn`, official instructions at `https://help.riseup.net/en/vpn/linux`). Official local web API (`--web-api --web-port`) with token `$TMPDIR/bitmask-token`; built-in `bitmask-root` host firewall. | **Implemented** in `desktop/riseup_app.py`, `desktop/vpn.py` and `desktop/transfers.py`: detection, official download link, automatic launch/connect/verification, reconnect, owned-only disconnect, toggleable protection, and fail-closed torrent gating. Fake API/token tests pass; **live EndeavourOS package/polkit/firewall/leak verification passed on 2026-12-30 (113/113) and the smart-VPN follow-up passed on 2026-12-31 (91/91)**; see the live sections below. |
 | **Windows** | Official Windows app (`https://riseup.net/en/vpn/windows`). The official page states there is no kill switch on Windows; the token/control API is Linux-only. | Detection and official link only; **fail-closed** for torrents. Selecting it shows the limitation and does not start torrents. Use the PrivadoVPN Windows app method or explicit Unprotected mode; no UI automation was added. |
 | **Android** | Official app `se.leap.riseupvpn` (`https://riseup.net/en/vpn/android`). No documented external API/deep link for another app to connect/disconnect the VPN. | Aevora Android has no torrent engine/VPN panel. Detection/link helpers exist in `desktop/riseup_app.py`; no control code, UI automation or torrent path is added. Fail-closed by design. |
 | **macOS** | Official app exists, but RC16 targets Linux/Windows/Android. | Not supported; no control path. |
@@ -570,9 +570,10 @@ restrictions, startup readiness gating, automatic launch/connect/tunnel
 verification, manual fallback, never disconnecting a user-started session,
 fail-closed missing app/API/token/route/conflict/platform paths, automatic
 reconnect of an owned session, shutdown/auto-disconnect options, controller
-defaults and Transfers fail-closed pause/resume/session options. **This is not
-a live RiseupVPN/EndeavourOS firewall or leak test of the production isolated
-path**; that test remains pending user approval (checklist above). The legacy
+defaults and Transfers fail-closed pause/resume/session options. **The live
+RiseupVPN/EndeavourOS firewall and leak test of the production isolated path
+was completed on 2026-12-30 (113/113 checks) and the smart-VPN follow-up on
+2026-12-31 (91/91 checks)**; see the live sections below. The legacy
 host-wide path is now retained only for these injected tests.
 
 The isolated namespace prototype in `.rc16-live/proto/` was live-tested on
@@ -728,6 +729,65 @@ actual Linux reboot was not performed.
   were not tested because no account/cookies were available; Windows,
   Android and Source.zip artifacts were not rebuilt for these final
   corrections; RC15 was not overwritten and RC16 was not published.
+
+### Smart server selection and live gateway checks (2026-12-31)
+
+- **Selection:** `RiseupIsolatedController` discovers RiseupVPN gateways from
+  the official public endpoint (`/vpn/gw/list`, `/vpn/gw/get`, `/vpn/gw/set`
+  are then used through the isolated app API), builds a local profile stored in
+  QSettings (`vpn/preferredLocations`, `vpn/excludedLocations`,
+  `vpn/pinnedLocation`), and remembers reliable/failed servers in
+  `$XDG_DATA_HOME/aevora/vpn_servers.json` (`AEVORA_VPN_MEMORY` override).
+  Default profile: preferred **Miami, Montreal**; excluded **California**
+  (browser city aliases are matched too). Excluded or unverified gateways are
+  stopped and never reported protected; excluded location requests are
+  rejected. Manual server switching pauses torrents, keeps partial files,
+  rebinds the existing worker when possible, and tries allowed fallbacks.
+  Poor-server health reports trigger automatic recovery only after dwell,
+  grace, cooldown and switch-count limits; repeated switches are bounded.
+- **Helper firewall:** the root helper receives repeated `--exclude-location`
+  arguments, filters excluded OpenVPN gateways **before** building both host
+  and namespace `gw_v4` nftables allowlists, and fails closed if no allowed
+  gateway remains. The namespace kill switch and host-route isolation are
+  unchanged.
+- **Packaged UI upgrade:** packaged builds compare installed helper and worker
+  SHA-256 with the AppImage copies. An older helper is blocked and the VPN
+  settings dialog offers **Upgrade Riseup helper…**; the old helper
+  `c90d66dc…` and worker `ad8f1ded…` were upgraded through the packaged UI
+  (`pkg-live-172152`) to helper `5f2f0946…` and worker `16190f81…`. The
+  installed root-owned runtime also matched the packaged files.
+- **Live smart-VPN test (`smart-vpn-live-183853`, 91/91 checks passed):**
+  real discovery returned 16 gateways in Amsterdam, Miami, Montreal and Paris;
+  the allowed order was Miami, Montreal, Amsterdam, Paris. The live feed had
+  **no California gateway**, so live exclusion was verified by the configured
+  profile, rejection of `request_switch('California')`, the helper
+  `--exclude-location California` argument on both first and restarted
+  sessions, and both nftables `gw_v4` allowlists containing all 16 allowed
+  IPs and zero excluded IPs; fake-gateway tests cover filtering a present
+  California gateway. The real Ubuntu 24.04.4 desktop 6.66 GB torrent was
+  measured for 45 s per allowed gateway:
+
+  | Gateway | Location | Average | Median | Peak | Bytes delta |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | vpn23-mia.riseup.net (89.187.173.174) | Miami | 1533.2 KiB/s | 1332.7 KiB/s | 3204.4 KiB/s | 70,713,344 |
+  | vpn10-mtl.riseup.net (199.58.83.11) | Montreal | 1196.5 KiB/s | 1192.7 KiB/s | 2032.4 KiB/s | 55,181,312 |
+
+  The initial connection preferred Miami; a manual switch to Montreal showed
+  `SWITCHING`, kept the worker socket and partial progress (71,024,640 bytes
+  before to 72,482,816 after), and then downloaded at the measured Montreal
+  rate. Two torrents (Ubuntu and Debian) were active at the same time
+  (snapshot rates 1,589,714 B/s and 19,887 B/s). A graceful stop auto-reconnected
+  to an allowed Montreal gateway; a fresh controller with the persisted
+  profile honored the manual pin, rejected California again, launched the
+  helper with `--exclude-location California`, and resumed the existing
+  partial file. Cleanup removed the namespace, veth, nftables tables and host
+  RiseupVPN processes. Speeds vary with time, peers and the free gateway; they
+  are measurements, not a claim about California law or any provider policy.
+- **Limits:** actual Linux reboot was not performed; the restart checks used
+  closed/reopened controllers and app restarts. Automatic poor-server recovery,
+  cooldown and switch limits are covered by `rc16_isolated_riseup_test.py`
+  with injected health reports and real switches were exercised manually with
+  the live API.
 
 ## External-app control safety gates
 

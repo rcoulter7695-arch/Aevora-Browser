@@ -11,6 +11,15 @@ import argparse, base64, ipaddress, json, os, signal, socket, sys, time
 from pathlib import Path
 
 MAX_LINE = 32 * 1024 * 1024
+DHT_ROUTERS = ('dht.libtorrent.org:25401', 'router.bittorrent.com:6881',
+               'router.utorrent.com:6881', 'dht.transmissionbt.com:6881')
+RECOVERY_STALL_SECONDS = 12.0
+RECOVERY_COOLDOWN_SECONDS = 30.0
+RECOVERY_ZERO_PEER_COOLDOWN_SECONDS = 2.0
+RECOVERY_ZERO_PEER_RETRY_SECONDS = 1.0
+RECOVERY_TRACKER_COOLDOWN_SECONDS = 30.0
+RECOVERY_SLOW_RATE = 128 * 1024
+RECOVERY_PROGRESS_STEP = 16 * 1024
 
 
 def make_session(bind_address, app_dir=None):
@@ -21,10 +30,108 @@ def make_session(bind_address, app_dir=None):
                 enable_lsd=False, enable_dht=True, ssrf_mitigation=True,
                 mixed_mode_algorithm=0, enable_incoming_utp=False,
                 enable_outgoing_utp=False, connections_limit=500,
-                unchoke_slots_limit=20, file_pool_size=100, listen_queue_size=30)
+                unchoke_slots_limit=20, file_pool_size=100, listen_queue_size=30,
+                dht_bootstrap_nodes=','.join(DHT_ROUTERS))
     opts['listen_interfaces'] = '%s:0' % bind_address
     opts['outgoing_interfaces'] = bind_address
     return lt.session(opts)
+
+
+def _seconds(value):
+    if value is None:
+        return None
+    if hasattr(value, 'total_seconds'):
+        try:
+            return float(value.total_seconds())
+        except Exception:
+            return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def new_recovery_state(now=None):
+    now = time.monotonic() if now is None else float(now)
+    return {'started': now, 'last_bytes': 0, 'last_progress': now,
+            'last_recover': now - RECOVERY_COOLDOWN_SECONDS,
+            'last_tracker_recover': now - RECOVERY_TRACKER_COOLDOWN_SECONDS,
+            'recoveries': 0, 'paused': False, 'last_actions': []}
+
+
+def recovery_due(status, state, now):
+    if state is None:
+        return False
+    now = float(now)
+    if bool(getattr(status, 'paused', False)):
+        state['paused'] = True
+        state['last_progress'] = now
+        state['last_recover'] = min(state.get('last_recover', 0.0),
+                                   now - RECOVERY_COOLDOWN_SECONDS)
+        return False
+    if state.get('paused'):
+        state['paused'] = False
+        state['started'] = now
+        state['last_progress'] = now
+        state['last_bytes'] = int(getattr(status, 'total_wanted_done', 0) or 0)
+        return False
+    if bool(getattr(status, 'is_finished', False)) or bool(getattr(status, 'is_seeding', False)):
+        return False
+    done = int(getattr(status, 'total_wanted_done', 0) or 0)
+    total = int(getattr(status, 'total_wanted', 0) or 0)
+    if total > 0 and done >= total:
+        return False
+    if done >= state.get('last_bytes', 0) + RECOVERY_PROGRESS_STEP:
+        state['last_bytes'] = done
+        state['last_progress'] = now
+    quiet = now - state.get('last_progress', now)
+    rate = int(getattr(status, 'download_payload_rate', 0) or 0)
+    seeds = int(getattr(status, 'num_seeds', 0) or 0)
+    peers = int(getattr(status, 'num_peers', 0) or 0)
+    zero_peers = (peers + seeds) == 0 and rate == 0
+    cooldown = (RECOVERY_ZERO_PEER_COOLDOWN_SECONDS if zero_peers
+                else RECOVERY_COOLDOWN_SECONDS)
+    if now - state.get('last_recover', 0.0) < cooldown:
+        return False
+    elapsed = now - state.get('started', now)
+    if elapsed < RECOVERY_STALL_SECONDS:
+        return (elapsed >= RECOVERY_ZERO_PEER_RETRY_SECONDS
+                and quiet >= RECOVERY_ZERO_PEER_RETRY_SECONDS and zero_peers)
+    return quiet >= RECOVERY_STALL_SECONDS or (
+        quiet >= 6.0 and rate < RECOVERY_SLOW_RATE and seeds < 4 and peers < 8)
+
+
+def recover_torrent(handle, session, status, state, now):
+    actions = []
+    now = float(now)
+    try:
+        running = bool(session is not None and
+                       getattr(session, 'is_dht_running', lambda: False)())
+        fn = getattr(handle, 'force_dht_announce', None)
+        if running and callable(fn):
+            fn()
+            actions.append('dht')
+    except Exception:
+        pass
+    try:
+        announcing = bool(getattr(status, 'announcing_to_trackers', False))
+        interval = _seconds(getattr(status, 'announce_interval', None)) or 0.0
+        next_announce = _seconds(getattr(status, 'next_announce', None))
+        respects_interval = interval > 0 and next_announce is not None and next_announce > 1.0
+        fn = getattr(handle, 'force_reannounce', None)
+        last_tracker = state.get('last_tracker_recover', -1e18)
+        tracker_cool = now - last_tracker >= RECOVERY_TRACKER_COOLDOWN_SECONDS
+        if not announcing and not respects_interval and callable(fn) and tracker_cool:
+            # No ignore-min-interval flag: libtorrent still enforces tracker limits.
+            fn()
+            state['last_tracker_recover'] = now
+            actions.append('tracker')
+    except Exception:
+        pass
+    state['last_recover'] = now
+    state['recoveries'] = state.get('recoveries', 0) + 1
+    state['last_actions'] = actions
+    return actions
 
 
 class Worker:
@@ -32,6 +139,7 @@ class Worker:
         self.bind_address = self._check_address(bind_address)
         self.session = make_session(self.bind_address, app_dir)
         self.handles = {}
+        self.recovery = {}
         self.next_id = 1
 
     @staticmethod
@@ -74,10 +182,30 @@ class Worker:
         except Exception:
             self.session.remove_torrent(handle)
             raise
+        try:
+            handle.force_dht_announce()
+        except Exception:
+            pass
         ident = str(self.next_id)
         self.next_id += 1
         self.handles[ident] = handle
+        self.recovery[ident] = new_recovery_state()
         return {'ok': True, 'id': ident}
+
+    def maintenance(self, now=None):
+        """Recover slow or stalled torrents without manual restarting."""
+        now = time.monotonic() if now is None else float(now)
+        for ident, handle in list(self.handles.items()):
+            try:
+                status = handle.status()
+                state = self.recovery.get(ident)
+                if state is None:
+                    state = new_recovery_state(now)
+                    self.recovery[ident] = state
+                if recovery_due(status, state, now):
+                    recover_torrent(handle, self.session, status, state, now)
+            except Exception:
+                pass
 
     def handle(self, req, name):
         ident = str(req.get('id', ''))
@@ -91,6 +219,7 @@ class Worker:
             handle.resume()
             return {'ok': True}
         if name == 'remove':
+            self.recovery.pop(ident, None)
             self.session.remove_torrent(handle)
             del self.handles[ident]
             return {'ok': True}
@@ -153,6 +282,10 @@ class Worker:
             'all_time_download': int(s.all_time_download),
             'num_complete': int(s.num_complete),
             'num_incomplete': int(s.num_incomplete),
+            'announce_interval': _seconds(getattr(s, 'announce_interval', None)),
+            'next_announce': _seconds(getattr(s, 'next_announce', None)),
+            'announcing_to_trackers': bool(getattr(s, 'announcing_to_trackers', False)),
+            'recovery_count': int((self.recovery.get(ident) or {}).get('recoveries', 0)),
         }
 
     def dispatch(self, req):
@@ -198,6 +331,10 @@ class Worker:
                 except RuntimeError:
                     pass
             return {'ok': True}
+        if cmd == 'recover':
+            self.maintenance()
+            return {'ok': True, 'recoveries': {k: int((self.recovery.get(k) or {}).get('recoveries', 0))
+                                               for k in self.handles}}
         if cmd == 'limits':
             down = req.get('download_limit', 0)
             up = req.get('upload_limit', 0)
@@ -215,6 +352,7 @@ class Worker:
                 except Exception:
                     pass
             self.handles.clear()
+            self.recovery.clear()
             return {'ok': True, 'shutdown': cmd == 'shutdown'}
         raise ValueError('Unsupported request.')
 
@@ -236,6 +374,10 @@ def serve(socket_path, bind_address, app_dir=None, parent_pid=None):
         server.settimeout(0.5)
         running = True
         while running:
+            try:
+                worker.maintenance()
+            except Exception:
+                pass
             if parent_pid is not None:
                 try:
                     os.kill(int(parent_pid), 0)

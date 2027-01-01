@@ -13,13 +13,18 @@
     'compactPromotedVideoRenderer','compactVideoRendererPromoted',
     'searchPyvRenderer','bannerPromoRenderer','brandVideoShelfRenderer',
     'brandVideoSingletonRenderer','videoMastheadAdV3Renderer','mastheadAdV3Renderer',
-    'adSlotAndLayoutRenderer','playerLegacyDesktopWatchAdsRenderer']);
+    'adSlotAndLayoutRenderer','playerLegacyDesktopWatchAdsRenderer',
+    'companionSlotRenderer','playerOverlayCompanionAdRenderer',
+    'adsEngagementPanelRenderer','adsCoalesterRenderer']);
   function clean(player) {
     if (!player || typeof player !== 'object' || !(player.videoDetails || player.streamingData)) return false;
     let changed = false;
-    // Leave playback heartbeat/config objects alone. They drive YouTube's
-    // player state machine; removing pieces there can make an ad run without
-    // its skip controls. Only clear the explicit ad break/slot lists.
+    // Keep the heartbeat parameters, but clear their ad break list. Deleting
+    // the whole object can make an ad run without its Skip Ad controls.
+    const hb = player.adBreakHeartbeatParams;
+    if (hb && typeof hb === 'object' && Array.isArray(hb.adBreaks) && hb.adBreaks.length) {
+      try { hb.adBreaks = []; changed = true; } catch (_) {}
+    }
     for (const key of AD_KEYS) {
       if (Array.isArray(player[key]) && player[key].length) {
         try { player[key] = []; changed = true; } catch (_) {}
@@ -212,23 +217,85 @@
       return nativeSend.apply(this,args);
     };
   }
-  // Only alter media inside a player explicitly marked as playing an ad.
-  let active=null,timer=0;
+    // Only alter media inside a player explicitly marked as playing an ad.
+  // During an ad the video is hidden (black screen) and muted; the YouTube
+  // player overlay and Skip Ad controls stay visible. Everything is restored
+  // on the same video element when the ad ends or the user switches videos.
+  let active=null;
+  let lastContentRate=1;
   const clicked=new WeakMap();
+  function captureRate(video){
+    const cur=Number(video && video.playbackRate);
+    const normal=(Number.isFinite(cur) && cur>0 && cur<=4 && Math.abs(cur-1)>0.001);
+    if(Number.isFinite(lastContentRate) && lastContentRate>0 && Math.abs(lastContentRate-1)>0.001) return lastContentRate;
+    if(normal) return cur;
+    if(Number.isFinite(lastContentRate) && lastContentRate>0) return lastContentRate;
+    return 1;
+  }
+  function trackRate(video){
+    if(!video) return;
+    const r=Number(video.playbackRate);
+    if(!Number.isFinite(r) || r<=0) return;
+    const inAd=!!video.closest?.('.ad-showing,.ad-interrupting');
+    if(inAd){
+      if(active && !active.fast && Math.abs(r-16)>0.001 && r<=4 && Math.abs(r-1)>0.001) active.rate=r;
+      return;
+    }
+    if(r<=16) lastContentRate=r;
+  }
+  function ensureStyle(){
+    if(!document.createElement) return null;
+    let style=document.getElementById('aevora-yt-ad-style');
+    if(style) return style;
+    const root=document.head || document.documentElement;
+    if(!root || typeof root.appendChild!=='function') return null;
+    try{
+      style=document.createElement('style');
+      style.id='aevora-yt-ad-style';
+      // Restore the proven black-screen fallback for every active ad video.
+      // Never hide the whole ad player overlay: it contains YouTube's Skip Ad
+      // controls. Hide only ad creative/overlay pieces and keep controls usable.
+      style.textContent='video[data-aegis-ad]{opacity:0!important}'+
+        'ytm-promoted-sparkles-web-renderer,ytm-in-feed-ad-layout-renderer,ytm-display-ad-renderer,'+
+        'ytd-promoted-sparkles-text-search-renderer,ytm-promoted-video-renderer,ytd-ad-slot-renderer,'+
+        'ytd-action-companion-ad-renderer,ytm-companion-ad-renderer,ytd-statement-banner-renderer[is-ad],'+
+        'ytd-in-feed-ad-layout-renderer,ytm-ad-slot-renderer,ytd-companion-slot-renderer,'+
+        'ytd-player-legacy-desktop-watch-ads-renderer,ytd-display-ad-renderer,'+
+        'ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-search-pyv-renderer,'+
+        'ytd-banner-promo-renderer,ytd-brand-video-shelf-renderer,ytd-brand-video-singleton-renderer,'+
+        'ytd-video-masthead-ad-v3-renderer,#masthead-ad,.ytp-ad-text-overlay,.ytp-ad-image-overlay,'+
+        '.ytp-ad-overlay-slot,.ytp-ad-overlay-container,.ytp-paid-content-overlay,'+
+        '.ytp-ad-player-overlay-instream-info,.ytp-ad-persistent-progress-bar-container,'+
+        '.ytp-ad-survey-container,.ytp-ad-survey-answer-container,ytmusic-mealbar-promo-renderer,'+
+        'ytmusic-you-there-renderer{display:none!important}'+
+        ' .ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button-modern,'+
+        '.ytp-ad-skip-button-slot,ytm-skip-ad-button-renderer{pointer-events:auto!important;visibility:visible!important}';
+      root.appendChild(style);
+    }catch(_){style=null;}
+    return style;
+  }
   function restore(){
     if(!active)return;
-    const {video,muted,rate,badge,fast}=active;
+    const state=active;
     active=null;
-    clearInterval(timer);
-    try{video.removeAttribute('data-aegis-ad');}catch(_){}
-    try{badge.remove();}catch(_){}
-    // Always restore the speed captured before the ad. YouTube can reset
-    // playbackRate to 1 while switching between ad and content.
-    if(fast && Number.isFinite(rate) && rate>0){
-      try{video.playbackRate=rate;}catch(_){}
+    clearInterval(state.timer);
+    const video=state.video;
+    try{video.removeAttribute('data-aegis-ad');}catch(_){ }
+    try{state.badge.remove();}catch(_){ }
+    // Restore the speed captured before the ad when YouTube reset it during
+    // the ad transition. This also prevents legitimate videos staying at the
+    // fast ad playback rate or being left black/muted.
+    const wanted=(Number.isFinite(state.rate) && state.rate>0 && state.rate<=16) ? state.rate : lastContentRate;
+    if(state.fast || (Number.isFinite(wanted) && wanted>0)){
+      try{
+        if(Number.isFinite(wanted) && wanted>0){
+          lastContentRate=wanted;
+          if(Math.abs(video.playbackRate-wanted)>0.001) video.playbackRate=wanted;
+        }
+      }catch(_){ }
     }
-    if(!muted && video.muted){
-      try{video.muted=false;}catch(_){}
+    if(state.mutedByUs && video.muted){
+      try{video.muted=false;}catch(_){ }
     }
   }
   function currentVideoId(){
@@ -241,22 +308,38 @@
     } catch (_) {return null;}
   }
   function suppress(player,video){
+    if(!player || !video)return;
+    if(active && active.video!==video) restore();
+    ensureStyle();
     if(!active){
       const badge=document.createElement('span');
-      badge.textContent='Aevora • Ad handling';
+      badge.className='aevora-ad-badge';
+      badge.textContent='Aevora • Ad muted';
       badge.style.cssText='position:absolute;top:12px;left:12px;pointer-events:none;z-index:40;background:#101d26;color:#67e2c5;padding:7px 12px;border-radius:6px;font:14px sans-serif';
-      active={video,badge,rate:video.playbackRate,muted:video.muted,fast:false};
-      video.setAttribute('data-aegis-ad','watch');
-      player.appendChild(badge);
-      timer=setInterval(skip,250);
+      const state={video,badge,rate:captureRate(video),
+                   mutedByUs:!video.muted,fast:false,timer:0};
+      lastContentRate=state.rate;
+      active=state;
+      try{video.setAttribute('data-aegis-ad','watch');}catch(_){ }
+      try{player.appendChild(badge);}catch(_){ }
+      state.timer=setInterval(skip,200);
     }
-    if(!video.muted)video.muted=true;
-    // Avoid seeking and never hide an ad unless it is a separate short clip
-    // that we can safely finish quickly. Unskippable or unknown ads stay
-    // visible and keep their YouTube Skip Ad control.
+    if(!video.muted){
+      try{video.muted=true;}catch(_){ }
+    }
+    if(active && !active.fast){
+      const cur=Number(video.playbackRate);
+      if(Number.isFinite(cur) && cur>0 && cur<=4 && Math.abs(cur-1)>0.001){
+        active.rate=cur;
+        lastContentRate=cur;
+      }
+    }
+    // Avoid seeking. Only accelerate a separate short ad clip whose duration
+    // differs from the requested video's known length. Unskippable or unknown
+    // ads stay hidden and muted until they finish or Skip Ad becomes available.
     let details=window.ytInitialPlayerResponse?.videoDetails;
     if(!details && typeof player.getVideoData==='function'){
-      try{details=player.getVideoData();}catch(_){}
+      try{details=player.getVideoData();}catch(_){ }
     }
     const id=currentVideoId();
     const contentId=details?.videoId || details?.video_id;
@@ -268,8 +351,10 @@
         video.playbackRate=16;
         active.fast=true;
         video.setAttribute('data-aegis-ad','fast');
-        badge.textContent='Aevora • Ad muted';
-      }catch(_){}
+        badge.textContent='Aevora • Ad hidden';
+      }catch(_){ }
+    } else if(active.fast){
+      try{if(video.playbackRate!==16) video.playbackRate=16;}catch(_){ }
     }
   }
   function usable(b){
@@ -282,7 +367,7 @@
     if(clicked.has(b) && now-clicked.get(b)<900)return false;
     clicked.set(b,now);b.click();return true;
   }
-  const SKIP_SELECTOR='button.ytp-skip-ad-button,button.ytp-ad-skip-button,button.ytp-ad-skip-button-modern,button.ytp-ad-skip-button-slot,button.ytp-ad-skip-button-mobile,button.ytp-skip-ad-button-mobile,button.ytp-skip-ad-button-modern,.ytp-ad-skip-button-container button,.ytp-skip-ad-button-container button,.ytp-skip-ad-button[role="button"],.ytp-ad-skip-button-modern[role="button"],ytm-skip-ad-button-renderer button,ytm-ad-skip-button-renderer button,.ytp-ad-skip-button-slot button,button.ytp-ad-skip-button-v2,button.ytp-skip-ad-button-v2,ytm-skip-ad-renderer button,.ytp-ad-skip-button-modern button,button.ytp-ad-skip-button-slot button';
+  const SKIP_SELECTOR='button.ytp-skip-ad-button,button.ytp-ad-skip-button,button.ytp-ad-skip-button-modern,button.ytp-ad-skip-button-slot,button.ytp-ad-skip-button-mobile,button.ytp-skip-ad-button-mobile,button.ytp-skip-ad-button-modern,.ytp-ad-skip-button-container button,.ytp-skip-ad-button-container button,.ytp-skip-ad-button[role="button"],.ytp-skip-ad-button-modern[role="button"],ytm-skip-ad-button-renderer button,ytm-ad-skip-button-renderer button,.ytp-ad-skip-button-slot button,button.ytp-ad-skip-button-v2,button.ytp-skip-ad-button-v2,ytm-skip-ad-renderer button,.ytp-ad-skip-button-modern button,button.ytp-ad-skip-button-slot button';
   function findSkip(player){
     for (const b of player.querySelectorAll(SKIP_SELECTOR)) {
       if (usable(b)) return b;
@@ -295,11 +380,17 @@
     }
     return null;
   }
+  function adPlayer(){
+    return document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing, .html5-video-player.ad-interrupting, .html5-video-player.ad-showing.ad-interrupting');
+  }
   function skip() {
-    const player=document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+    ensureStyle();
+    const player=adPlayer();
     const video=player?.querySelector('video.html5-main-video') || player?.querySelector('video');
-    if(active && (active.video!==video || !player?.contains(active.badge)))restore();
+    if(active && (!player || active.video!==video || !active.video.isConnected ||
+                   !active.video.closest('.ad-showing,.ad-interrupting')))restore();
     if(!player)return;
+    if(!player.classList.contains('ad-showing') && !player.classList.contains('ad-interrupting'))return;
     if(video)suppress(player,video);
     const skipButton=findSkip(player);
     if(skipButton) press(skipButton);
@@ -308,23 +399,26 @@
       press(b);break;
     }
   }
+  let started=false;
   function start(){
-    if (document.createElement && document.documentElement) {
-      const style=document.createElement('style');
-      // Never hide the whole ad player overlay: it contains YouTube's Skip Ad
-      // controls. Hide only ad creative/overlay pieces and keep controls usable.
-      style.textContent='video[data-aegis-ad="fast"]{opacity:0!important}ytm-promoted-sparkles-web-renderer,ytm-in-feed-ad-layout-renderer,ytm-display-ad-renderer,ytd-promoted-sparkles-text-search-renderer,ytm-promoted-video-renderer,ytd-ad-slot-renderer,ytd-action-companion-ad-renderer,ytm-companion-ad-renderer,ytd-statement-banner-renderer[is-ad],ytd-in-feed-ad-layout-renderer,ytm-ad-slot-renderer,ytd-companion-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-search-pyv-renderer,ytd-banner-promo-renderer,ytd-brand-video-shelf-renderer,ytd-brand-video-singleton-renderer,ytd-video-masthead-ad-v3-renderer,#masthead-ad,.ytp-ad-text-overlay,.ytp-ad-image-overlay,.ytp-ad-overlay-slot,.ytp-paid-content-overlay,.ytp-ad-player-overlay-instream-info,.ytp-ad-persistent-progress-bar-container,ytmusic-mealbar-promo-renderer,ytmusic-you-there-renderer{display:none!important}';
-      style.textContent+=' .ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button-modern,.ytp-ad-skip-button-slot,ytm-skip-ad-button-renderer{pointer-events:auto!important;visibility:visible!important}';
-      document.documentElement.appendChild(style);
-    }
+    if(started) return;
+    started=true;
+    ensureStyle();
     document.addEventListener('playing',skip,true);
-    document.addEventListener('loadedmetadata',skip,true);
+    document.addEventListener('loadedmetadata',e=>{
+      if(active && (active.video!==e.target || !active.video.closest('.ad-showing,.ad-interrupting')))restore();
+      skip();
+    },true);
     document.addEventListener('durationchange',skip,true);
+    document.addEventListener('ratechange',e=>{if(e.target && e.target.tagName==='VIDEO')trackRate(e.target);},true);
+    document.addEventListener('timeupdate',e=>{if(e.target && e.target.tagName==='VIDEO')trackRate(e.target);if(active)skip();},true);
     document.addEventListener('emptied',e=>{if(active?.video===e.target)restore();},true);
     document.addEventListener('ended',e=>{if(active?.video===e.target)restore();},true);
+    document.addEventListener('error',e=>{if(active?.video===e.target)restore();},true);
+    document.addEventListener('play',()=>{if(active && !adPlayer())restore();},true);
     window.addEventListener('pagehide',restore);
     window.addEventListener('pageshow',()=>{cleanInitial();skip();});
-    document.addEventListener('yt-navigate-start',()=>{cleanInitial();skip();});
+    document.addEventListener('yt-navigate-start',()=>{restore();cleanInitial();});
     document.addEventListener('yt-navigate-finish',()=>{cleanInitial();skip();});
     document.addEventListener('yt-page-data-updated',()=>{cleanInitial();skip();});
     document.addEventListener('yt-player-updated',()=>{cleanInitial();skip();});
@@ -332,7 +426,11 @@
     skip();
     // Cover the first player startup before any navigation or player event.
     let readiness=0;
-    const early=setInterval(()=>{cleanInitial();readiness++;if(readiness>=60)clearInterval(early);},250);
+    const early=setInterval(()=>{cleanInitial();skip();readiness++;if(readiness>=80)clearInterval(early);},250);
+    // Low-frequency watchdog catches an ad class added before the observer or
+    // an event listener is attached, and makes sure stale fallback styling is
+    // removed if YouTube changes the player without a DOM mutation we see.
+    setInterval(()=>{if(active)skip();else{ensureStyle();if(adPlayer())skip();}},500);
     let pending=false;
     const observer=new MutationObserver(records=>{
       if(!active && records.length){
@@ -340,10 +438,11 @@
         const relevant=records.some(r=>{
           if(r.type==='attributes') return !!r.target.closest?.('#movie_player,.html5-video-player');
           if(r.type==='childList'){
+            if(r.target.closest?.('#movie_player,.html5-video-player')) return true;
             if(player) return true;
             return [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1 && (
-              n.matches?.('#movie_player,.html5-video-player,[class*="ad-"],[class*="ad_"],ytd-companion-slot-renderer,ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytm-promoted-video-renderer,ytm-promoted-sparkles-web-renderer') ||
-              n.querySelector?.('#movie_player,.html5-video-player,[class*="ad-"],ytd-companion-slot-renderer,ytd-ad-slot-renderer')));
+              n.matches?.('#movie_player,.html5-video-player,video,[class*="ad-"],[class*="ad_"],ytd-companion-slot-renderer,ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytm-promoted-video-renderer,ytm-promoted-sparkles-web-renderer') ||
+              n.querySelector?.('#movie_player,.html5-video-player,video,[class*="ad-"],ytd-companion-slot-renderer,ytd-ad-slot-renderer')));
           }
           return false;
         });
@@ -352,9 +451,26 @@
       if(active && (!active.video.isConnected || !active.video.closest('.ad-showing,.ad-interrupting')))restore();
       if(pending)return;
       pending=true;
-      setTimeout(()=>{pending=false;skip();},30);
+      setTimeout(()=>{pending=false;skip();},25);
     });
-    observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','disabled','aria-disabled','hidden','inert','aria-hidden']});
+    try{observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['class','disabled','aria-disabled','hidden','inert','aria-hidden']});}catch(_){ }
   }
-  if(document.documentElement)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
+  ensureStyle();
+  if(document.documentElement){
+    start();
+  }else{
+    // At DocumentCreation the document element may not exist yet. Watch for
+    // it so the style, listeners and observer are installed before the page
+    // can create or start its first video player.
+    let bootObserver=null;
+    try{
+      bootObserver=new MutationObserver(()=>{
+        if(document.documentElement){try{bootObserver.disconnect();}catch(_){ }start();}
+      });
+      bootObserver.observe(document,{childList:true,subtree:true});
+    }catch(_){ }
+    document.addEventListener('DOMContentLoaded',()=>{try{if(bootObserver)bootObserver.disconnect();}catch(_){ }start();},{once:true});
+    document.addEventListener('readystatechange',()=>{if(document.documentElement)start();});
+  }
 })();
+

@@ -104,6 +104,7 @@ for required in \
     usr/app/vpn/uninstall-aevora-riseup.sh \
     usr/app/pypdf/__init__.py usr/app/pypdfium2/__init__.py \
     usr/app/consent.js usr/app/youtube.js usr/app/scriptlets.js usr/app/install_linux.py \
+    usr/app/download_shield.py usr/app/malware_hashes.txt usr/app/download_blocklist.txt \
     usr/app/PyQt6/Qt6/libexec/QtWebEngineProcess \
     usr/app/PyQt6/Qt6/plugins/platforms/libqxcb.so
 do
@@ -111,7 +112,7 @@ do
 done
 [ -d "$WORK/verify/usr/app/adblock" ] || fail "Missing packaged module: adblock"
 ls "$WORK/verify/usr/app"/libtorrent*.so >/dev/null 2>&1 || ls "$WORK/verify/usr/app"/libtorrent/*.so >/dev/null 2>&1 || fail "Missing packaged module: libtorrent"
-for source in aegis.py printing.py vpn.py privado_app.py riseup_app.py passwords.py; do
+for source in aegis.py printing.py vpn.py privado_app.py riseup_app.py passwords.py transfers.py download_shield.py; do
     cmp "$WORK/verify/usr/app/$source" "$ROOT/desktop/$source" || fail "Packaged $source does not match desktop/$source"
 done
 

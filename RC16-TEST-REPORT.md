@@ -8,6 +8,22 @@ This report records what was actually run and observed. Manual Linux desktop,
 Android device and native Windows checks were not performed in this session;
 the owner's RC15 manual acceptance is preserved in `RC15-TEST-REPORT.md`.
 
+## 2027-01-01 Linux approval and freeze
+
+- Owner-reported latest Linux manual acceptance: all 13 checks passed.
+- Automated live VPN/failure-mode acceptance
+  (`.rc16-live/acceptance/failure-modes-live-100729/result.json`):
+  **117/117 checks passed, 0 failures**. It covered protected two-torrent
+  download, pause/reconnect with the kill switch, consented
+  continue-without-VPN mode, unprotected download, automatic restore to the
+  isolated worker, leak probes and host cleanup.
+- Approved Linux AppImage SHA-256:
+  `d2043f01c64df3a6e30c6f0b8d5a5d99b69b8ff1e4be2d1a9c4400c068681087`.
+  A byte-identical copy is preserved in
+  `.rc16-linux-approved-20270101/`. The rollback AppImage
+  `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`
+  remains preserved. See `RC16-LINUX-ACCEPTANCE.md`.
+
 ## Automated suites run
 
 | Area | Command/test | Result |
@@ -23,6 +39,10 @@ the owner's RC15 manual acceptance is preserved in `RC15-TEST-REPORT.md`.
 | RC16 RiseupVPN app | `rc16_riseup_app_test.py` (fake local web API/token, fake process/route probes, injected launcher, legacy controller/Transfers paths) | Pass (2026-12-28; rerun pass 2026-12-29) |
 | RC16 production isolated RiseupVPN | `rc16_isolated_riseup_test.py` (helper/installer safety, isolated controller, fail-closed, recovery, worker rebind, VpnController default, Transfers remote worker) | Pass — 8/8 groups (2026-12-29) |
 | RC16 Phase 2 | `rc16_phase2_test.py` (conditional filter refresh, Guard decision cache, scriptlets, embedded YouTube fixture) | Pass (2026-12-29) |
+| Download Shield (2026-12-31) | `download_shield_test.py`, `download_test.py` (real ClamAV EICAR/clean/archive scans, fake-scanner failure/timeout/UI cases, WebEngine staging, ClamAV install/age) | Pass |
+| Torrent recovery (2026-12-31) | `torrent_recovery_test.py` (stall/slow grace, pause/resume, progress reset, cooldowns, DHT nudge, tracker interval respect, worker maintenance) | Pass |
+| Final verification (2026-12-31) | 53 test scripts + `sync_sources.py --check` = 54/54 checks, final `build-linux.sh` packaged verification and offscreen self-test | Pass |
+| Multimedia/browser/scan measurements (2026-12-31) | `.rc16-live/phase4` matrix, startup/page-load benchmarks, ClamAV scan-cost benchmark | Measured; see final section |
 | RC16 isolated RiseupVPN prototype | `.rc16-live/proto/proto_test.py` via `local-test-runner.sh` (real RiseupVPN 0.26.12rc3, OpenVPN, libtorrent worker, owned test namespace) | Pass — 115/115 checks (2026-12-29) |
 | Android session | `android_session_test.py` | Pass |
 | Android JVM | `AiSitesTest`, `LoginTest`, `PasswordDataTest`, `TrackerTest` | Pass |
@@ -530,8 +550,10 @@ large (~476 MiB PSS with one tab in this profile).
   fallback); the legacy host-wide controller is kept only for injected tests.
   Only official localhost web API endpoints and a user-owned `0600` token file
   are used; no UI automation, bundled app, account or plan bypass. Windows/
-  Android fail closed. Live root/polkit production helper activation remains
-  pending owner approval (pkexec authentication was unavailable).
+  Android fail closed. Live root/polkit production helper activation passed on
+  2026-12-30 (113/113 checks) and in the 2026-12-31 follow-up (91/91 smart-VPN
+  checks plus the 10/10 packaged restart recheck); the earlier pending statement
+  is superseded by those results.
 - VPN config storage: OS credential store only; session-only fallback never
   writes config to QSettings/disk; logs/errors avoid private keys.
 - Password vault: short PIN never sole secret; OS pepper HMAC; GCM AAD binds
@@ -653,6 +675,340 @@ Evidence from the final packaged AppImage
   self-test passed; SHA-256
   `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`.
 
+## Download Shield checks (2026-12-31)
+
+Download Shield was integrated in `desktop/download_shield.py`,
+`desktop/transfers.py`, `desktop/aegis.py`, `sync_sources.py` and
+`build-linux.sh`, with local `malware_hashes.txt` and `download_blocklist.txt`.
+No system packages were installed. Host facts: `clamav 1.5.5-1`,
+`GPL-2.0-only`, installed size 172.56 MiB; `/var/lib/clamav` 108 MiB dated
+2026-09-17; `clamav-freshclam` inactive and disabled.
+
+`download_shield_test.py` passed (fake scanner plus real system ClamAV):
+
+- URL checks: HTTP/insecure scheme rejected, credential-bearing URLs rejected,
+  blocklist host rejected, redirect chain downgrade rejected, punycode and
+  double-extension warnings; safe filename sanitisation.
+- Known malicious SHA-256 list blocks delivery; bundled EICAR hash catches EICAR
+  even when scanner is unavailable.
+- Real ClamAV with bundled-hash matching disabled: EICAR text detected and
+  quarantined; clean text delivered; ZIP containing EICAR detected and
+  quarantined; clean ZIP delivered; scanner unavailable host branch handled.
+- Heuristics: PE in `.png` flagged; shell script in `.pdf`, ELF in `.bin`,
+  executable extension and ransomware-note filename/content flagged; ZIP path
+  traversal, symlink entry, compression-ratio bomb, encrypted archive, nested
+  hazards and target directory extraction check (nothing extracted).
+- Failure paths: scanner exception -> `Scan Unavailable`; timeout ->
+  `Suspicious`; explicit restore after failure; quarantine persisted across
+  restart; rescan-to-clean delivers file; delete removes held bytes; rescan of
+  restored files finds `restored_to`.
+- Torrent folders: completed threat file moved to quarantine while clean
+  sibling remains; restore returns original file; clean folder passes;
+  suspicious `.exe` quarantined while clean sibling remains.
+- Signature updates: construction does not spawn an update; injected manual and
+  automatic update runners run asynchronously; failure resets update state.
+- UI/integration: Downloads window has 10 columns including `Shield`; staged
+  WebEngine EICAR download quarantined with destination absent and row status
+  `Threat Detected`; clean download delivered with status `No Threats Detected`;
+  opening blocked item warns and opens manager; Shield manager filters, blocks
+  opening, explicitly restores, rescans, deletes with confirmation; Settings
+  dialog contains both Download Shield checkboxes and both buttons and saves
+  `shieldEnabled`/`shieldAutoUpdate`; Guard records mainframe redirect trail.
+
+Regression rerun on 2026-12-31 (each in an isolated HOME): `source_sync_test.py`,
+`desktop/test.py`, `download_test.py`, `rc15_test.py`, `features_test.py`,
+`session_test.py`, `trusted_test.py`, `rc14_test.py`, `rc16_password_test.py`,
+`rc16_printing_test.py`, `rc16_vpn_test.py`, `rc16_phase2_test.py`,
+`youtube_test.py`, `mobile_filter_test.py`, `desktop/video_test.py`,
+`desktop/player_test.py`, `torrent_test.py`, `resume_test.py`,
+`recall_test.py`, `rc16_acceptance_test.py`, `rc16_final_usability_test.py`,
+`rc16_isolated_riseup_test.py`, `rc16_riseup_app_test.py`,
+`rc16_privado_app_test.py` and `startup_test.py` — all passed. `download_test.py`
+was updated to wait for asynchronous staging/scanning instead of the old 5 s
+immediate completion. The Utilities context menu and visible footer buttons
+were restored to the original RC16 acceptance set; Shield access is through
+the Download Shield group, manager and Settings.
+
+Linux AppImage `bash build-linux.sh` (2026-12-31) passed packaged file
+verification (including `download_shield.py`, `malware_hashes.txt` and
+`download_blocklist.txt`) and the packaged offscreen self-test. The earlier
+Download Shield build `9381d30d…` was superseded by the final rebuild below
+(SHA-256 `32dbdc4b0cc36376fe3e42fd438e3e0b9ce9680d7672d35729f8e941859082f1`).
+The previous accepted AppImage remains in `.rc16-rollback-203644/` with SHA-256
+`170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`.
+Windows Defender and Android behavior were not runtime-tested; Windows and
+Android artifacts were not rebuilt.
+
+## RC16 final security and performance checks (2026-12-31)
+
+### Download Shield install support, status and visual checks
+
+- Added ClamAV installation support: `clamav_install_info()`, asynchronous
+  `install_clamav()`/`install_running()`, `install_status` signal, and
+  **Install ClamAV…** buttons/confirmation dialogs in Transfers, Shield manager
+  and Settings. Supported package managers are pacman, apt-get, dnf, zypper and
+  apk; commands are fixed and run through `pkexec` without a shell, only after
+  explicit confirmation. No password is read or stored. When ClamAV is already
+  installed the button is hidden; without `pkexec`, the exact terminal command
+  is shown. No package was installed during this work (ClamAV 1.5.5-1 was
+  already present).
+- Database age and status now show in Transfers and Settings (`Scanner: …`)
+  as well as the Shield manager. The installed database (2026-09-17) is shown
+  as `105 days old, outdated — update signatures` with automatic updates on.
+- Screenshots in `.rc16-live/phase4/shots/` were captured with real xcb
+  rendering, inspected, and used to fix a clipped Date column in the Shield
+  manager (Details column now stretches; Date is fixed-width) and to add the
+  visible scanner-status lines. Captures cover the Shield manager (normal,
+  quarantined-only and simulated missing-ClamAV/install state), Transfers
+  Shield section, Settings Download Shield section, and Restore/Delete/
+  Install-ClamAV confirmation dialogs at 100/125/150/200% (Settings 200% used
+  a forced scale on the already 250%-scaled host virtual screen; 100/125/150%
+  fit without clipping). Sample records were local fixtures; restore/delete/
+  install confirmations were cancelled without changing files or installing
+  packages.
+- Measured scan cost: ClamAV 1.5.5/28126 with the 2026-09-17 database: clean
+  1 MiB 5.47 s, clean 100 MiB 6.84 s, 68-byte EICAR 5.43 s (detected as
+  `Eicar-Test-Signature`), peak 149% CPU and 975–1047 MiB RSS. With a
+  concurrent 100 MiB scan, offscreen `benchmark.py` median window-ready was
+  371 → 387 ms (+16 ms) and local page load 31 → 31 ms over 3 runs each. Scans
+  stay asynchronous in one background worker; `.rc16-live/phase4/scan/`.
+- `download_shield_test.py` passed with the new ClamAV install/age/async tests.
+
+### Torrent discovery and auto-recovery
+
+- Implemented automatic recovery in `desktop/transfers.py` and the standalone
+  worker: four DHT bootstrap routers, an initial DHT announce after add, a
+  zero-peer discovery retry after 1 s and every 2 s while still peerless,
+  slow/stalled recovery after 12 s of no progress with a 30 s cooldown, DHT
+  nudge (`force_dht_announce`) and tracker force-reannounce only when not
+  announcing and without a valid announce-interval schedule (libtorrent's own
+  minimum interval is still enforced; tracker retries are limited to 30 s).
+  Paused, seeding, completed and progress-reset states are handled without
+  stopping/restarting the VPN or dropping partial files. Worker has equivalent
+  `recover` RPC/maintenance. `torrent_recovery_test.py` passed (stall/slow
+  grace, pause/resume, progress reset, cooldowns, DHT nudge, tracker interval
+  respect, worker maintenance).
+- Benchmark: same legal torrent
+  (`debian-13.8.0-amd64-netinst.iso.no-webseed.torrent`, same info hash as the
+  official ISO torrent, web-seed URLs removed), 15 s trials, direct host
+  network. **New trials were not under VPN** because live helper activation
+  needs administrator/polkit approval unavailable to the agent. The earlier
+  protected 3-trial benchmark in `.rc16-live/bench/protected-200526` (Aevora
+  medians 16.93/17.57/15.37 MB/s vs qBittorrent 14.51/16.31/15.14 MB/s in the
+  same isolated RiseupVPN namespace) is preserved; isolation/kill-switch code
+  was not changed and regression/leak tests passed. Full per-trial JSON is in
+  `.rc16-live/phase4/trials/summary-final.json`.
+
+| Mode (5 trials; trial-median values) | Median MB/s | Peak MB/s | Seeds median/max | Peers median/max | First peer s | First data s | 1/5/10 MB/s s | Completed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Aevora fresh | 69.45 | 92.00 | 28/32 | 32.5/35 | 1.80 | 2.30 | 3.56/4.56/5.56 | not in 15 s (784–793 MB) |
+| Aevora restart | 35.84 | 60.19 | 30.5/31 | 31/31 | 0.80 | 0.05 | 2.55/3.56/3.56 | median 10.44 s (2 of 5) |
+| qBittorrent 5.3.2 (libtorrent 2.1.3.0) | 43.80 | 52.35 | 23/33 | 1/3 | 1.81 | 2.31 | 3.82/4.32/6.83 | not in 15 s |
+
+Fresh trials: first peer 1.30–1.80 s, max seeds 21–40, 61.7–79.9 MB/s median.
+Before the fast zero-peer recovery, a fresh probe waited 12.08 s for its first
+peer; final recovery finds peers in 1.3–1.8 s and reaches 10 MB/s in 4.56–5.56 s.
+Restart trials started from 107–383 MB already downloaded after 10 s and found
+peers in 0.55–0.80 s. qBittorrent was run with a fresh isolated profile per
+trial (BT_backup cleared) using the same torrent and host network. Speeds are
+host/network-dependent and restart/qBittorrent windows include startup ramp.
+
+### Multimedia and codec matrix
+
+Tested all 3 codecs × 1080p/1440p/4K plus AAC/Opus audio fixtures with the
+bundled PyQt6 QtWebEngine (Chromium 140) and system PySide6 6.12.1/QtWebEngine
+6.140.1 on xcb; `.rc16-live/phase4/mm_matrix.py`, results in
+`.rc16-live/phase4/mm/`. Added `av1_1440p.webm` (2560×1440, 30 fps,
+SVT-AV1 4.3.0, video-only). CPU is process-tree CPU as percent of one core;
+GPU is `nvidia-smi` decoder utilization sampled during playback. Every playable
+run produced 150/150 video frames with 0 dropped frames.
+
+| Backend | Codec | 1080p CPU / GPU | 1440p CPU / GPU | 4K CPU / GPU | Result |
+| --- | --- | --- | --- | --- | --- |
+| Bundled Aevora | H.264/AVC | — | — | — | Not supported (`canPlayType` empty, error 4; 1080/1440/4K) |
+| Bundled Aevora | AAC | — | — | — | Not supported (`audio/mp4` empty; `.m4a` error 4) |
+| Bundled Aevora | VP9 | 17.8% / 0% | 29.0% / 0% | 58.9% / 0% | Played, 150 frames, 0 dropped, software |
+| Bundled Aevora | AV1 | 17.3% / 0% | 22.5% / 0% | 35.1% / 0% | Played, 150 frames, 0 dropped, software |
+| System PySide6 | H.264/AVC | 12.7% / 0% | 17.4% / 0% | 27.9% / 0% | Played, 150 frames, 0 dropped; AAC decoded (79,979 bytes) |
+| System PySide6 | AAC audio | 1.0% / 0% | — | — | Played `.m4a` (79,979 audio bytes) |
+| System PySide6 | VP9 | 17.6% / 0% | 28.5% / 0% | 58.8% / 0% | Played, 150 frames, 0 dropped |
+| System PySide6 | AV1 | 16.6% / 0% | 22.7% / 0% | 36.1% / 0% | Played, 150 frames, 0 dropped |
+
+- Verbose Chromium logs for both runtimes: `Should skip nVidia device named:
+  nvidia-drm`, VA-API `GetHandle()` failed, and
+  `Media.HasAcceleratedVideoDecode.H264` recorded 0.0 — browser playback is
+  software decode in both builds. GPU decoder utilization was 0% for all 20
+  browser runs.
+- RTX 4070 (driver 620.85.02): `vainfo` reports NVDEC H.264, HEVC, VP9 and AV1
+  VLD profiles (`VA-API NVDEC driver [direct backend]`). FFmpeg VA-API decoded
+  all 9 codec/resolution files successfully; 4K CPU time dropped from 2.612 to
+  1.023 CPU-s (H.264), 2.189 to 0.954 (VP9), 1.342 to 0.869 (AV1), with GPU
+  decoder peaks of 100%/87%/57% vs 0% software in an idle-baseline 4K check.
+  1080p/1440p VA-API includes initialization overhead (CPU-s: H.264
+  0.651/0.755, 1.155/0.758; VP9 0.560/0.561, 0.952/0.654; AV1 0.423/0.497,
+  0.722/0.570). So RTX 4070 hardware decode works in FFmpeg/NVDEC but is not
+  wired into QtWebEngine playback.
+- Codec licensing: H.264/AVC and AAC are proprietary standards with patent
+  licensing pools; the bundled QtWebEngine build omits proprietary codecs.
+  VP9 and AV1 are royalty-free AOMedia codecs, and Opus is open. The bundled
+  browser retains the software fallback (VP9/AV1 WebM play everywhere tested);
+  H.264/AAC require a licensed/system decoder and are not bundled by Aevora.
+
+### Browser performance, repeated startup/page loads and scan impact
+
+- Repeated startup to DuckDuckGo ready (CDP, 3 runs each, same host/network;
+  `.rc16-live/phase4/bench/startup-*.json`):
+
+| Browser | Cold ready median (runs) | Cold target median | Warm ready median (runs) | Warm target median |
+| --- | ---: | ---: | ---: | ---: |
+| Aevora | 1587 ms (1530/1587/1773) | 794 ms | 1533 ms (1511/1533/1731) | 792 ms |
+| Brave 159.1 | 608 ms (591/608/636) | 222 ms | 504 ms (482/504/713) | 218 ms |
+
+- Repeated real-site loads, 3 runs per site, fresh profile, same host/network
+  (`.rc16-live/phase4/bench/pageload-*.json`):
+
+| Site | Aevora median (runs ms) | Brave median (runs ms) |
+| --- | ---: | ---: |
+| example.com | 37 (185/37/37) | 49.6 (226/39.5/49.6) |
+| en.wikipedia.org/wiki/Web_browser | 215 (571/215/185) | 141.7 (526/142/121) |
+| duckduckgo.com | 101 (558/101/91.5) | 72.9 (297/72.9/65.9) |
+| github.com | 404 (787/404/287) | 325 (733/325/265) |
+
+- Existing browserbench results (2026-12-30, single runs, xcb): JetStream 3
+  Aevora 185.04 vs Brave 255.17; Speedometer 3 Aevora 13.2±1.1 vs Brave
+  26.3±2.1; MotionMark timed out on Aevora (not comparable). Existing multi-tab
+  check (1/5/10/20 local tabs): PSS 573.9/622.3/653.6/705.4 MiB, RSS
+  813.5/1195.1/1647.8/2531.5 MiB, processes 5/9/14/24, idle CPU
+  0.50/0.75/0.75/1.00% (PSS is comparable; RSS double-counts shared memory).
+- Antivirus impact measured above: scan is asynchronous; browser window-ready
+  changed +16 ms median while scanning a 100 MiB file (371 → 387 ms), local
+  page load unchanged at 31 ms; ClamAV itself takes ~5.5–6.8 s and ~1 GiB RSS
+  per invocation. Existing optimizations remain: filter-engine serialization
+  cache, Guard decision cache (~13x fewer µs/call), conditional ETag filter
+  refresh, bounded 64 MiB/256 MiB HTTP caches, scriptlet cache, throttled login
+  probes and privacy/security defaults unchanged. No privacy or security
+  protection was removed for speed.
+
+### Full regression and packaged verification
+
+- Full Python suite: 53 test scripts plus `sync_sources.py --check` passed
+  (54/54 checks, 0 failures) using the bundled Python 3.12 runtime in isolated
+  HOME/XDG profiles (`.rc16-live/logs/full-suite-final.out`),
+  including all prior RC16 password/printing/VPN/PrivadoVPN/RiseupVPN/
+  acceptance/usability/download/player/video/torrent suites plus new
+  `download_shield_test.py` and `torrent_recovery_test.py`, and
+  `sync_sources.py --check` passed.
+- All 13 owner manual RC16 acceptance results remain preserved; no acceptance
+  feature (homepage, PIN, printing, YouTube blocking, Skip Ad, torrent controls)
+  was removed or disabled. Automated acceptance/usability suites pass.
+- `bash build-linux.sh` (2026-12-31) rebuilt the final Linux AppImage, passed
+  packaged file verification and the packaged offscreen self-test. Final
+  AppImage SHA-256 `32dbdc4b0cc36376fe3e42fd438e3e0b9ce9680d7672d35729f8e941859082f1`.
+  The accepted rollback copy remains `.rc16-rollback-203644/Aevora-1.0.0-rc16-x86_64.AppImage`
+  with SHA-256 `170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`.
+  RC15 was not overwritten and RC16 was not published. Windows/Android were
+  not rebuilt by design; Windows Defender, Android Download Shield and live
+  freshclam update remain untested.
+
+## 2026-12-31 follow-up verification (smart VPN, YouTube packaged, Download Shield, final AppImage)
+
+This section supersedes earlier statements that freshclam was not run, that new
+protected VPN trials were not run, and that the packaged live test did not
+include smart server selection. All administrator actions below were explicitly
+approved before running.
+
+### Smart RiseupVPN server selection live check
+
+`python3 .rc16-live/acceptance/smart_vpn_live_test.py` (run
+`.rc16-live/acceptance/smart-vpn-live-183853`): **91/91 checks passed**.
+
+- Discovery listed 16 real gateways in Amsterdam, Miami, Montreal and Paris.
+  Preferred order `Miami, Montreal`; allowed order Miami, Montreal, Amsterdam,
+  Paris. The live feed had **no California gateway**, so live exclusion was
+  verified by the configured profile, rejected `request_switch('California')`,
+  helper `--exclude-location California` on both sessions, and both host and
+  namespace `gw_v4` allowlists containing all 16 allowed IPs and zero excluded
+  IPs. Fake-gateway tests in `rc16_isolated_riseup_test.py` cover filtering a
+  real California entry.
+- Initial connection selected Miami (vpn23-mia.riseup.net, 89.187.173.174).
+  Manual switch to Montreal showed `SWITCHING`, kept the worker socket and
+  partial Ubuntu progress (71,024,640 → 72,482,816 bytes), and continued on
+  vpn10-mtl.riseup.net (199.58.83.11).
+- Protected 45 s Ubuntu 24.04.4 desktop 6.66 GB torrent measurements (not
+  assumptions about provider policy or law): Miami average 1533.2 KiB/s,
+  median 1332.7, peak 3204.4, 70,713,344 bytes delta; Montreal average 1196.5
+  KiB/s, median 1192.7, peak 2032.4, 55,181,312 bytes delta.
+- Ubuntu and Debian torrents ran together (snapshot 1,589,714 B/s and
+  19,887 B/s). Graceful stop auto-reconnected to an allowed Montreal gateway
+  (vpn18-mtl); a fresh controller with the persisted profile honored the manual
+  Montreal pin, rejected California again, launched the helper with
+  `--exclude-location California`, and resumed the existing partial file
+  (142,163,968 bytes before restart, 138,674,176 after resume/hash check).
+  Cleanup removed namespace, veth, nftables tables and host RiseupVPN processes.
+- Poor-server recovery, dwell/grace/cooldown and maximum-switch limits are
+  covered with injected health tests; manual switching used the live API.
+
+### Packaged AppImage YouTube verification
+
+- Extracted `usr/app/youtube.js` from the final AppImage matched source SHA-256
+  `985b8facdcea33d67758ef888f0c08c4983d6ebf4e22a24f092a9634c4a99be3`;
+  packaged `riseup_app.py`, `download_shield.py` and `vpn.py` also matched
+  source. `.rc16-live/acceptance/packaged_youtube_test.py` ran QtWebEngine
+  fixtures with the packaged script: **41/41 checks passed** across enabled and
+  non-YouTube hosts, signed-out and synthetic signed-in pages, pre-roll and
+  mid-roll ads, black-screen (`opacity:0`) plus mute, visible player overlay
+  and manual Skip Ad, automatic skip, companion pruning, normal video/audio/
+  playback-rate restoration, consecutive pages, and fresh-document restart.
+- The preserved rollback AppImage `youtube.js` (`100fa56f…`) failed 9/41 of the
+  same checks (black-screen/muted fallback on www/m.youtube and signed-out/
+  signed-in pages, mid-roll restore, and restart late-video fallback).
+- Limit: no real signed-in YouTube account/cookies or real remote ad inventory
+  were available; signed-in behavior used in-memory fixtures. No claim is made
+  about a live-unskippable remote ad.
+
+### Download Shield live verification and measurements
+
+- Approved `pkexec freshclam --quiet` returned 0 and updated
+  `/var/lib/clamav/daily.cvd` from 2026-09-17 (28126) to 2026-12-31 (28227;
+  ClamAV 1.5.5/28227). `pkexec systemctl enable --now clamav-daemon` enabled
+  and started the shared service; `clamdscan --ping 1` returned `PONG`. The
+  code was corrected to pass the required numeric argument to `--ping`.
+- Live scanning through the shared service delivered a clean file as
+  `No Threats Detected` and quarantined EICAR as `Threat Detected`
+  (`Eicar-Test-Signature`) with scanner `ClamAV shared service`. Memory
+  measured on this host: shared `clamd` ~984 MiB RSS once; standalone
+  `clamscan` peak ~979 MiB per invocation; `clamdscan` client ~18.5 MiB. The
+  shared service avoids repeated ~1 GiB scan processes but still holds one
+  ~1 GiB database.
+- Live admin-update path (`shield-live-184202`): automatic update without
+  elevation recorded `needs_approval: true` and no `last_success`; manual
+  elevated update ran `freshclam (administrator)`, returned `ok: true`, recorded
+  `last_success`, persisted `signature_status.json`, and displayed `last
+  successful update: 2026-12-31 18:42` with shared service active and
+  `scan_limit: 1`. A fresh profile shows `none recorded` until Aevora records
+  an update.
+
+### Final regression, helper upgrade and packaged restart
+
+- Full Python suite `bash .rc16-live/run-full-tests.sh`: 53 test scripts plus
+  `sync_sources.py --check`, **0 failures** (`.rc16-live/logs/full-suite-bundled.log`).
+- Packaged UI upgrade path verified in `pkg-live-172152`: old helper
+  `c90d66dc…` and worker `ad8f1ded…` upgraded via **Upgrade Riseup helper…** to
+  helper `5f2f0946…` and worker `16190f81…`, root-owned runtime match enforced.
+- Final `bash build-linux.sh` passed packaged file verification and offscreen
+  self-test. Final AppImage SHA-256
+  `37a586be95fff89173570d63ed14a3799a3173ac82283cd39b9792597b38c4d0`.
+- Final packaged `pkg_live_test.py` (`pkg-live-185226`) passed 116/117 checks;
+  its only failure was the restart administrator dialog being cancelled. The
+  same-image focused restart recheck (`pkg-live-192545`) passed **10/10**: app
+  launch, worker socket ping, helper `--exclude-location California`, installed
+  runtime, protected torrent download, host public IP unchanged, clean close,
+  resources removed and AppImage mount removed. The earlier full packaged run
+  `pkg-live-173453` passed 131/131 checks on the immediately preceding build.
+- Limits: actual Linux reboot was not performed (controller and app restart
+  were used); Windows/Android/Source.zip artifacts were not rebuilt; no
+  publish and no RC15 overwrite.
+
 ## Limits, blocked and skipped items
 
 - Android production signing/APK and device tests are blocked on the local
@@ -672,14 +1028,26 @@ Evidence from the final packaged AppImage
   final packaged AppImage test 131/131 checks);
   the legacy host-wide path is retained for injected tests only. Windows
   RiseupVPN fails closed (no kill switch/API); Android has no torrent engine.
-- Signed-in YouTube ad behavior was not tested (no account/cookies supplied);
-  actual ad inventory and unskippable ad behavior depend on YouTube and were
-  covered with fixtures only. Direct top-level `/embed/` navigation remains a
-  documented browser/CDP limitation; embedded iframe playback passed.
+- Real signed-in YouTube account/cookie ad behavior was not tested (no
+  account/cookies supplied); synthetic signed-in fixtures passed 41/41 packaged
+  checks. Actual remote ad inventory and unskippable ad behavior depend on
+  YouTube and were covered with fixtures only. Direct top-level `/embed/`
+  navigation remains a documented browser/CDP limitation; embedded iframe
+  playback passed.
 - No free VPN provider WireGuard config integration; limitation documented in
   `VPN.md`.
 - No native OpenVPN support in RC16; documented and rejected with a clear
   error.
 - Physical printer/CUPS hardware tests, native Windows tests, and Android
   device print/password tests were not performed.
+- Download Shield: Windows Defender path and MpCmdRun integration are source-
+  implemented but not runtime-tested on Linux; Windows installer was not
+  rebuilt. Android Download Shield is not implemented (no supported local
+  scanning API; Play Protect/third-party SDK options documented in
+  `DOWNLOAD-SHIELD.md`); Android APK was not rebuilt.
+- Download Shield signature database was updated with approval to 2026-12-31
+  (28227) in the follow-up above, and shared `clamav-daemon` was enabled and
+  live-tested. The Windows Defender path and Android Download Shield remain
+  runtime-untested, and automatic updates still require explicit approval when
+  the system database directory is not user-writable.
 - No GitHub publish, no stable release, no overwrite of installed RC15.

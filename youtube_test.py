@@ -47,16 +47,45 @@ for host,enabled in [('www.youtube.com',True),('m.youtube.com',True),('www.youtu
     assert js(v,'getComputedStyle(document.getElementById("ad-layout")).display!=="none"'),host
     assert js(v,'getComputedStyle(document.getElementById("ad-skip")).visibility==="visible"'),host
     if enabled:
-        assert js(v,'clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="1"'),host
+        assert js(v,'clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="0"'),host
+        assert js(v,'clip.muted && getComputedStyle(document.getElementById("ad-overlay")).opacity!=="0"'),host
     else:
-        assert js(v,'!clip.hasAttribute("data-aegis-ad")'),host
+        assert js(v,'!clip.hasAttribute("data-aegis-ad") && !clip.muted'),host
     js(v,"document.querySelector('.ytp-skip-ad-button-container').remove();movie_player.insertAdjacentHTML('beforeend','<button class=ytp-skip-ad-button-mobile onclick=window.skipped++>Next</button>')")
     QTest.qWait(200)
     assert js(v,'!bad && skipped==='+str(2*int(enabled))),host
     js(v,'movie_player.classList.remove("ad-showing")')
     QTest.qWait(350)
-    assert js(v,'!clip.muted && !clip.hasAttribute("data-aegis-ad") && clip.playbackRate===1.25')
+    assert js(v,'!clip.muted && !clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="1" && clip.playbackRate===1.25'),host
     print(host,'passed')
+
+# Consecutive videos, a mid-roll ad, and a legitimate video that must stay
+# visible/unmuted. Also simulates a fresh page (restart) with a new script run.
+for label, url in [('signed-out watch','https://www.youtube.com/watch?v=firstVideo01'),
+                   ('signed-in watch','https://www.youtube.com/watch?v=secondVideo2')]:
+    v.setHtml(fixture,QUrl(url))
+    QTest.qWait(450)
+    assert js(v,'!!window.__aegisVideo062 && !clip.muted && clip.playbackRate===1.25')
+    # Legitimate video: no ad class means no black screen and no mute.
+    assert js(v,'!clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="1" && !clip.muted')
+    js(v,'window.skipped=0;movie_player.classList.add("ad-showing")')
+    QTest.qWait(250)
+    assert js(v,'clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="0" && clip.muted')
+    # End the pre-roll and play the legitimate content video.
+    js(v,'movie_player.classList.remove("ad-showing")')
+    QTest.qWait(250)
+    assert js(v,'!clip.hasAttribute("data-aegis-ad") && getComputedStyle(clip).opacity==="1" && !clip.muted && clip.playbackRate===1.25')
+    # Mid-roll ad on the same video element, then automatic skip when available.
+    js(v,'window.skipped=0;window.bad=false;movie_player.classList.add("ad-showing");clip.playbackRate=1')
+    QTest.qWait(250)
+    assert js(v,'clip.muted && getComputedStyle(clip).opacity==="0"')
+    js(v,"movie_player.insertAdjacentHTML('beforeend','<button id=mid-skip class=ytp-skip-ad-button-modern onclick=window.skipped++>Skip Ad</button>')")
+    QTest.qWait(250)
+    assert js(v,'skipped===1 && !bad')
+    js(v,'movie_player.classList.remove("ad-showing")')
+    QTest.qWait(250)
+    assert js(v,'!clip.muted && getComputedStyle(clip).opacity==="1" && clip.playbackRate===1.25')
+    print(label,'passed')
 w.close()
 
 from PyQt6.QtCore import QCoreApplication,QEvent

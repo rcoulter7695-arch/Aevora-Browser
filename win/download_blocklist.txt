@@ -1,0 +1,3 @@
+# Aevora Download Shield local URL/host blocklist.
+# One host name (example: malware.invalid) or .suffix per line.
+# Lines starting with # are comments. This list stays local.

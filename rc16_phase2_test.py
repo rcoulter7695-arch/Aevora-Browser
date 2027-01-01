@@ -181,13 +181,13 @@ js(yt_view, 'document.querySelector("video").playbackRate=1;document.querySelect
 QTest.qWait(250)
 assert js(yt_view, '!document.querySelector("video").muted && document.querySelector("video").playbackRate===1.25')
 assert js(yt_view, 'getComputedStyle(document.querySelector("video")).opacity==="1" && !document.querySelector("video").hasAttribute("data-aegis-ad")')
-# An unskippable or unknown-duration ad is not hidden and keeps its Skip Ad
-# control. Its video stays visible instead of showing a black screen.
+# An unskippable or unknown-duration ad restores the black-screen and muted
+# fallback while keeping its Skip Ad control visible.
 js(yt_view, '''document.querySelector("#movie_player").insertAdjacentHTML('beforeend','<button id="skip-ad" class="ytp-ad-skip-button-modern">Skip Ad</button>');document.querySelector("#movie_player").classList.add("ad-showing");window.ytInitialPlayerResponse.videoDetails.lengthSeconds="20";''')
 QTest.qWait(250)
 assert js(yt_view, 'document.querySelector("video").getAttribute("data-aegis-ad")') == 'watch'
-assert js(yt_view, 'getComputedStyle(document.querySelector("video")).opacity==="1"')
-assert js(yt_view, 'getComputedStyle(document.getElementById("skip-ad")).visibility==="visible" && getComputedStyle(document.getElementById("skip-ad")).display!=="none"')
+assert js(yt_view, 'getComputedStyle(document.querySelector("video")).opacity==="0" && document.querySelector("video").muted')
+assert js(yt_view, 'getComputedStyle(document.getElementById("skip-ad")).visibility==="visible" && getComputedStyle(document.getElementById("skip-ad")).display!=="none" && getComputedStyle(document.getElementById("skip-ad")).pointerEvents!=="none"')
 js(yt_view, 'document.querySelector("#movie_player").classList.remove("ad-showing")')
 QTest.qWait(200)
 assert js(yt_view, '!document.querySelector("video").muted && document.querySelector("video").playbackRate===1.25')

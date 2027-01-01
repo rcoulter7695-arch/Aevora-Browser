@@ -159,7 +159,7 @@ def ai_resource(source,url):
     return bool(root and url.scheme() in ('https','wss') and url.port(443)==443 and not url.userInfo()
         and (url.host() in _AI_SITES[root] or url.host()=='challenges.cloudflare.com'))
 
-from collections import Counter
+from collections import Counter, deque
 
 # Store only fixed categories, never URLs, parameters or console text.
 def consent_category(url):
@@ -202,6 +202,7 @@ class Guard(QWebEngineUrlRequestInterceptor):
         self.ai=False
         self.youtube=True
         self._decisions={}
+        self.recent_navigation=deque(maxlen=32)
         data=target.read_text(encoding='utf8')
         self.engine = load_rules(data)
         try:self.scriptlet_rules=load_scriptlet_rules(data)
@@ -249,6 +250,9 @@ class Guard(QWebEngineUrlRequestInterceptor):
     def interceptRequest(self,info):
         kind = info.resourceType().name.removeprefix('ResourceType').lower()
         source,url=info.firstPartyUrl(),info.requestUrl()
+        if kind=='mainframe':
+            try:self.recent_navigation.append((time.monotonic(),url.toString()))
+            except Exception:pass
         denied=self.denies(url,source,kind)
         if denied and google_identity(source):
             allow=self.ai and bool(self.login_windows) and google_popup_request(source,url)
@@ -1289,6 +1293,40 @@ class Window(QMainWindow,BookmarkUI,Pairing,VideoOptions,Features,Navigation):
                 for key,value in values.items():
                     if key in boxes:boxes[key].setChecked(value)
         protection.currentTextChanged.connect(choose_protection)
+        section('Download Shield')
+        boxes['shieldEnabled']=QCheckBox('Scan browser downloads and completed torrents before opening')
+        boxes['shieldEnabled'].setChecked(self.prefs.value('shieldEnabled',True,type=bool))
+        form.addRow('',boxes['shieldEnabled'])
+        boxes['shieldAutoUpdate']=QCheckBox('Update malware signatures automatically (system ClamAV or Windows Defender)')
+        boxes['shieldAutoUpdate'].setChecked(self.prefs.value('shieldAutoUpdate',True,type=bool))
+        form.addRow('',boxes['shieldAutoUpdate'])
+        form.addRow(QLabel('Files are staged in a private folder and scanned locally before release. Files and hashes stay on this device.\nLinux uses ClamAV; Windows uses Microsoft Defender. Quarantined files stay held until you rescan, restore or delete them.'))
+        try:
+            auto='automatic updates: on' if self.transfers.shield.auto_update_enabled() else 'automatic updates: off'
+            shield_status_text='Scanner: '+self.transfers.shield.signature_summary()+' • '+auto
+        except Exception:
+            shield_status_text='Scanner: status unavailable'
+        shield_status_label=QLabel(shield_status_text)
+        shield_status_label.setWordWrap(True)
+        form.addRow(shield_status_label)
+        shield_buttons=QHBoxLayout()
+        shield_manager=QPushButton('Download Shield manager…')
+        shield_manager.setAutoDefault(False)
+        shield_manager.clicked.connect(lambda:(d.reject(),self.transfers.open_shield_manager()))
+        shield_update=QPushButton('Update malware signatures now')
+        shield_update.setAutoDefault(False)
+        shield_update.clicked.connect(lambda:(d.reject(),self.transfers.update_signatures()))
+        shield_buttons.addWidget(shield_manager)
+        shield_buttons.addWidget(shield_update)
+        try:
+            if self.transfers.shield.clamav_install_info().get('supported'):
+                shield_install=QPushButton('Install ClamAV…')
+                shield_install.setAutoDefault(False)
+                shield_install.clicked.connect(lambda:(d.reject(),self.transfers.install_clamav()))
+                shield_buttons.addWidget(shield_install)
+        except Exception:
+            pass
+        form.addRow(shield_buttons)
         form.addRow(QLabel('Sync is optional. Local copies remain after sign-out.\nReload open pages for content changes.'))
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
         section('Browser')

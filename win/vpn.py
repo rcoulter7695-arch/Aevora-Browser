@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from PyQt6.QtCore import QObject, QPoint, QRect, QSettings, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLayout, QMessageBox, QPushButton, QSizePolicy, QSpinBox,
+    QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox, QPushButton, QSizePolicy, QSpinBox,
     QVBoxLayout, QWidget)
 from privado_app import (PrivadoAppController, PrivadoAppError, detect_privado_app,
     official_download_url, PRIVADO_DOWNLOAD_URLS, PRIVADO_REQUIRED_TOOLS)
@@ -793,6 +793,30 @@ class VpnController(QObject):
     def auto_disconnect(self):
         return self.settings.value('vpn/autoDisconnect', True, type=bool)
 
+    def failure_mode(self):
+        """VPN loss policy: default 'pause', or 'continue' with saved consent."""
+        value = self.settings.value('vpn/failureMode', 'pause', type=str) or 'pause'
+        if value != 'continue':
+            return 'pause'
+        if not self.settings.value('vpn/failureModeConsent', False, type=bool):
+            return 'pause'
+        return 'continue'
+
+    def failure_mode_consent(self):
+        return bool(self.settings.value('vpn/failureModeConsent', False, type=bool))
+
+    def set_failure_mode(self, mode, confirmed=False):
+        if mode not in ('pause', 'continue'):
+            raise VpnError('Unknown VPN failure mode.')
+        if mode == 'continue' and not confirmed:
+            raise VpnError('Explicit consent is required before downloads can continue without VPN '
+                           'protection. Your public IP address and torrent traffic would be exposed.')
+        self.settings.setValue('vpn/failureMode', mode)
+        self.settings.setValue('vpn/failureModeConsent', mode == 'continue')
+        self.settings.sync()
+        self.state_changed.emit(self.state)
+        return True
+
     def helper_installed(self):
         if not (Path(self.helper_path).is_file() and os.access(self.helper_path, os.X_OK)):
             return False
@@ -816,6 +840,10 @@ class VpnController(QObject):
     def riseup_helper_installed(self):
         getter = getattr(self.riseup, 'helper_installed', None)
         return bool(getter()) if callable(getter) else True
+
+    def riseup_helper_outdated(self):
+        getter = getattr(self.riseup, 'helper_outdated', None)
+        return bool(getter()) if callable(getter) else False
 
     def uses_worker_session(self):
         return (self.active_backend == 'riseup-app' and
@@ -1093,6 +1121,34 @@ class VpnController(QObject):
             return None
         finally:
             sock.close()
+
+    def riseup_locations(self, refresh=False):
+        """Return allowed RiseupVPN locations from the cached or fresh gateway list."""
+        if not getattr(self.riseup, 'isolated', False):
+            return []
+        try:
+            if refresh:
+                self.riseup.refresh_gateways(force=True)
+            discovery = getattr(self.riseup, '_discovery', None)
+            if not discovery:
+                return []
+            return self.riseup.profile.allowed_locations(discovery)
+        except Exception:
+            return []
+
+    def riseup_switch_location(self, location=None):
+        if not getattr(self.riseup, 'isolated', False):
+            return False
+        try:
+            return bool(self.riseup.request_switch(location or ''))
+        except Exception as exc:
+            self.riseup._message = str(exc)[:200]
+            return False
+
+    def riseup_set_location_profile(self, preferred, excluded):
+        if not getattr(self.riseup, 'isolated', False):
+            raise ValueError('Smart location profiles are available for isolated RiseupVPN only.')
+        return self.riseup.set_location_profile(preferred, excluded)
 
     def _poll_app_status(self):
         if self.active_backend == 'riseup-app':
@@ -1547,6 +1603,22 @@ class VpnPanel(QGroupBox):
         self.backend_combo.setCurrentIndex(backend_index if backend_index >= 0 else 0)
         self.backend_combo.currentIndexChanged.connect(self.backend_changed)
         grid.addWidget(self.backend_combo, 1, 1)
+        self.failure_label = QLabel('If VPN connection fails')
+        grid.addWidget(self.failure_label, 2, 0)
+        self.failure_combo = QComboBox()
+        self.failure_combo.addItem('Pause downloads and reconnect securely (default)', 'pause')
+        self.failure_combo.addItem('Continue downloads without VPN protection', 'continue')
+        self.failure_combo.setToolTip('Default: pause torrents and keep partial files until the VPN '
+                                      'reconnects securely. The second mode continues downloads '
+                                      'without VPN protection after an explicit public-IP-exposure '
+                                      'warning and consent, and restores protected mode automatically '
+                                      'when the VPN reconnects.')
+        self.failure_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.failure_combo.setMinimumContentsLength(12)
+        failure_index = self.failure_combo.findData(controller.failure_mode())
+        self.failure_combo.setCurrentIndex(failure_index if failure_index >= 0 else 0)
+        self.failure_combo.currentIndexChanged.connect(self.failure_mode_changed)
+        grid.addWidget(self.failure_combo, 2, 1)
         layout.addLayout(grid)
 
         self.install_button = QPushButton('Install VPN helper…')
@@ -1617,6 +1689,51 @@ class VpnPanel(QGroupBox):
         self.riseup_check = QPushButton('Check RiseupVPN')
         self.riseup_check.clicked.connect(self.check_riseup)
         riseup_layout.addWidget(self._button_row([self.riseup_download, self.riseup_launch, self.riseup_check]))
+        self.riseup_current_label = QLabel('Connected server: not connected')
+        self.riseup_current_label.setWordWrap(True)
+        self.riseup_current_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        riseup_layout.addWidget(self.riseup_current_label)
+        server_grid = QGridLayout()
+        server_grid.setColumnStretch(1, 1)
+        server_grid.addWidget(QLabel('Server location'), 0, 0)
+        self.riseup_server_combo = QComboBox()
+        self.riseup_server_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.riseup_server_combo.setMinimumContentsLength(12)
+        server_grid.addWidget(self.riseup_server_combo, 0, 1)
+        self.riseup_switch_button = QPushButton('Switch server')
+        self.riseup_switch_button.setToolTip('Switch to another allowed RiseupVPN server. Torrents pause briefly and '
+                                             'partial downloads are preserved; the isolated VPN kill switch stays active.')
+        self.riseup_switch_button.clicked.connect(self.switch_riseup_server)
+        server_grid.addWidget(self.riseup_switch_button, 0, 2)
+        self.riseup_refresh_button = QPushButton('Discover servers')
+        self.riseup_refresh_button.setToolTip('Fetch the current RiseupVPN gateway list. Excluded locations are never offered.')
+        self.riseup_refresh_button.clicked.connect(self.refresh_riseup_servers)
+        server_grid.addWidget(self.riseup_refresh_button, 0, 3)
+        riseup_layout.addLayout(server_grid)
+        profile_grid = QGridLayout()
+        profile_grid.setColumnStretch(1, 1)
+        profile_grid.addWidget(QLabel('Preferred locations'), 0, 0)
+        self.riseup_preferred_edit = QLineEdit()
+        self.riseup_preferred_edit.setToolTip('Comma-separated locations tried first, in order. Default: Miami, Montreal')
+        profile_grid.addWidget(self.riseup_preferred_edit, 0, 1)
+        profile_grid.addWidget(QLabel('Excluded locations'), 1, 0)
+        self.riseup_excluded_edit = QLineEdit()
+        self.riseup_excluded_edit.setToolTip('Comma-separated locations that must never be used. Default: California')
+        profile_grid.addWidget(self.riseup_excluded_edit, 1, 1)
+        self.riseup_profile_save = QPushButton('Save location profile')
+        self.riseup_profile_save.clicked.connect(self.save_riseup_profile)
+        profile_grid.addWidget(self.riseup_profile_save, 0, 2, 2, 1)
+        riseup_layout.addLayout(profile_grid)
+        self.riseup_servers_label = QLabel()
+        self.riseup_servers_label.setWordWrap(True)
+        self.riseup_servers_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        riseup_layout.addWidget(self.riseup_servers_label)
+        if getattr(controller.riseup, 'isolated', False):
+            try:
+                self.riseup_preferred_edit.setText(', '.join(controller.riseup.profile.preferred()))
+                self.riseup_excluded_edit.setText(', '.join(controller.riseup.profile.excluded()))
+            except Exception:
+                pass
         layout.addWidget(self.riseup_group)
 
         self.auto_disconnect = QCheckBox('Disconnect VPN after the last torrent finishes')
@@ -1682,17 +1799,23 @@ class VpnPanel(QGroupBox):
             self.backend_combo.blockSignals(True)
             self.backend_combo.setCurrentIndex(combo_index)
             self.backend_combo.blockSignals(False)
+        self._sync_failure_combo()
         is_privado = backend == 'privado-app'
         is_riseup = backend == 'riseup-app'
         is_app = is_privado or is_riseup
+        isolated_riseup = is_riseup and bool(getattr(c.riseup, 'isolated', False))
+        self.failure_label.setVisible(isolated_riseup)
+        self.failure_combo.setVisible(isolated_riseup)
+        self.failure_combo.setEnabled(isolated_riseup)
         self.import_button.setVisible(not is_app)
         self.remove_button.setVisible(not is_app)
         installed = c.helper_installed()
         riseup_installed = c.riseup_helper_installed()
+        riseup_outdated = c.riseup_helper_outdated()
         if is_riseup:
-            self.install_button.setText('Install Riseup helper…')
-            self.install_button.setVisible(not riseup_installed and c.platform == 'linux')
-            self.install_button.setEnabled(not riseup_installed and c.platform == 'linux')
+            self.install_button.setText('Upgrade Riseup helper…' if riseup_outdated else 'Install Riseup helper…')
+            self.install_button.setVisible((not riseup_installed or riseup_outdated) and c.platform == 'linux')
+            self.install_button.setEnabled((not riseup_installed or riseup_outdated) and c.platform == 'linux')
         else:
             self.install_button.setText('Install VPN helper…')
             self.install_button.setVisible(not installed and not is_app)
@@ -1741,7 +1864,10 @@ class VpnPanel(QGroupBox):
                 text = ('RiseupVPN app: not installed. %s Official page: %s' %
                         (info.get('note', ''), info.get('download_url', '')))
             if getattr(c.riseup, 'isolated', False):
-                if info.get('installed') and not info.get('isolated_helper_installed'):
+                if info.get('installed') and info.get('isolated_helper_outdated'):
+                    text += (' Isolated helper: outdated. Choose Upgrade Riseup helper… (one administrator '
+                             'approval) to match this build. Aevora will not fall back to host-wide VPN protection.')
+                elif info.get('installed') and not info.get('isolated_helper_installed'):
                     text += (' Isolated helper: NOT installed. Choose Install Riseup helper… (one administrator '
                              'approval). Aevora will not fall back to host-wide VPN protection.')
                 elif info.get('installed'):
@@ -1760,6 +1886,14 @@ class VpnPanel(QGroupBox):
             self.riseup_launch.setVisible(show_launch)
             self.riseup_launch.setEnabled(show_launch and not bool(info.get('running')))
             self.riseup_check.setVisible(True)
+            isolated = bool(getattr(c.riseup, 'isolated', False))
+            for widget in (self.riseup_current_label, self.riseup_server_combo,
+                           self.riseup_switch_button, self.riseup_refresh_button,
+                           self.riseup_preferred_edit, self.riseup_excluded_edit,
+                           self.riseup_profile_save, self.riseup_servers_label):
+                widget.setVisible(isolated)
+            if isolated:
+                self._refresh_riseup_server_widgets()
         else:
             if not is_privado:
                 self.config_label.setVisible(True)
@@ -1767,6 +1901,11 @@ class VpnPanel(QGroupBox):
             self.riseup_download.setVisible(False)
             self.riseup_launch.setVisible(False)
             self.riseup_check.setVisible(False)
+            for widget in (self.riseup_current_label, self.riseup_server_combo,
+                           self.riseup_switch_button, self.riseup_refresh_button,
+                           self.riseup_preferred_edit, self.riseup_excluded_edit,
+                           self.riseup_profile_save, self.riseup_servers_label):
+                widget.setVisible(False)
         if not c.protected_mode():
             text = ('UNPROTECTED MODE: torrents use your normal connection and expose your IP. '
                     'You explicitly disabled VPN protection.')
@@ -1774,10 +1913,14 @@ class VpnPanel(QGroupBox):
         elif c.state == 'PROTECTED':
             text = 'PROTECTED: ' + c.message
             color = '#9ff0c0'
+        elif c.state == 'RECONNECTING' and c.failure_mode() == 'continue':
+            text = ('RECONNECTING — UNPROTECTED: VPN protection is lost. Downloads continue without '
+                    'VPN protection and your public IP is exposed until the VPN reconnects. ' + c.message)
+            color = '#ffb4a8'
         elif c.state in ('RECONNECTING', 'AUTH_FAILED', 'ERROR'):
             text = c.state.replace('_', ' ') + ': ' + c.message
             color = '#ffcf8a'
-        elif c.state in ('CONNECTING', 'STARTING'):
+        elif c.state in ('CONNECTING', 'STARTING', 'SWITCHING'):
             text = c.message or 'Connecting…'
             color = '#cfe6ff'
         elif backend == 'privado-app':
@@ -1801,9 +1944,11 @@ class VpnPanel(QGroupBox):
             short = 'Unprotected — torrents use your normal IP'
         elif c.state == 'PROTECTED':
             short = 'Protected — VPN and kill switch active'
+        elif c.state == 'RECONNECTING' and c.failure_mode() == 'continue':
+            short = 'Unprotected — VPN lost; downloads continue unprotected (public IP exposed)'
         elif c.state in ('RECONNECTING', 'AUTH_FAILED', 'ERROR'):
             short = c.state.replace('_', ' ').title() + ' — ' + (c.message or 'attention needed')
-        elif c.state in ('CONNECTING', 'STARTING'):
+        elif c.state in ('CONNECTING', 'STARTING', 'SWITCHING'):
             short = c.message or 'Connecting…'
         elif backend == 'riseup-app':
             short = 'Protection off — isolated RiseupVPN selected'
@@ -1812,6 +1957,129 @@ class VpnPanel(QGroupBox):
         else:
             short = 'Protection off — ' + ('WireGuard config ready' if summary else 'no WireGuard config')
         self.summary_changed.emit(short, color)
+
+    def _refresh_riseup_server_widgets(self):
+        c = self.controller
+        isolated = bool(getattr(c.riseup, 'isolated', False))
+        if not isolated:
+            return
+        try:
+            rows = c.riseup_locations()
+        except Exception:
+            rows = []
+        names = [row['location'] for row in rows]
+        if not names:
+            try:
+                preferred = list(c.riseup.profile.preferred())
+            except Exception:
+                preferred = ['Miami', 'Montreal']
+            names = preferred or ['Miami', 'Montreal']
+        current = self.riseup_server_combo.currentText()
+        if [self.riseup_server_combo.itemText(i) for i in range(self.riseup_server_combo.count())] != names:
+            self.riseup_server_combo.blockSignals(True)
+            self.riseup_server_combo.clear()
+            for name in names:
+                self.riseup_server_combo.addItem(name)
+            idx = self.riseup_server_combo.findText(current)
+            if idx >= 0:
+                self.riseup_server_combo.setCurrentIndex(idx)
+            self.riseup_server_combo.blockSignals(False)
+        st = c.status or {}
+        location = st.get('location') or ''
+        host = st.get('server') or st.get('gateway_host') or ''
+        ip = st.get('gateway_ip') or ''
+        if c.state == 'PROTECTED' and (location or host):
+            detail = location or 'Unknown location'
+            if host:
+                detail += ' — ' + host + ((' (' + ip + ')') if ip else '')
+            self.riseup_current_label.setText('Connected server: ' + detail)
+        elif c.state == 'SWITCHING':
+            self.riseup_current_label.setText('Switching server inside the isolated VPN namespace; torrents paused and partial files kept.')
+        elif c.state in ('CONNECTING', 'STARTING', 'RECONNECTING'):
+            self.riseup_current_label.setText(c.message or 'Connecting to an allowed RiseupVPN server…')
+        else:
+            self.riseup_current_label.setText('Connected server: not connected')
+        try:
+            preferred = ', '.join(c.riseup.profile.preferred()) or '(none)'
+            excluded = ', '.join(c.riseup.profile.excluded()) or '(none)'
+            reliable = c.riseup.profile.memory_summary()
+            reliable_text = ', '.join('%s (%d)' % (name, count) for name, count, _ts in reliable[:5])
+            allowed = ', '.join(row['location'] for row in rows) if rows else 'not discovered yet'
+            text = ('Location profile: preferred %s; excluded %s. Allowed now: %s. Reliable servers remembered locally: %s.'
+                    % (preferred, excluded, allowed, reliable_text or 'none yet'))
+            if c.message and c.state not in ('OFF', 'PROTECTED'):
+                text += '\n' + c.message
+            self.riseup_servers_label.setText(text)
+        except Exception:
+            pass
+
+    def switch_riseup_server(self):
+        c = self.controller
+        location = self.riseup_server_combo.currentText().strip()
+        if not location:
+            return
+        if not c.riseup_switch_location(location):
+            QMessageBox.information(self, 'RiseupVPN server', c.riseup._message or
+                                    'That location is excluded or not available.')
+        self.refresh()
+
+    def refresh_riseup_servers(self):
+        c = self.controller
+        try:
+            c.riseup_locations(refresh=True)
+        except Exception as exc:
+            QMessageBox.warning(self, 'RiseupVPN servers', 'Could not discover RiseupVPN gateways: ' + str(exc)[:200])
+        self.refresh()
+
+    def save_riseup_profile(self):
+        c = self.controller
+        try:
+            c.riseup_set_location_profile(self.riseup_preferred_edit.text(),
+                                          self.riseup_excluded_edit.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, 'VPN location profile', str(exc))
+        except Exception as exc:
+            QMessageBox.warning(self, 'VPN location profile', 'Could not save the location profile: ' + str(exc)[:200])
+        self.refresh()
+
+    def _sync_failure_combo(self):
+        value = self.controller.failure_mode()
+        index = self.failure_combo.findData(value)
+        if index >= 0 and self.failure_combo.currentIndex() != index:
+            self.failure_combo.blockSignals(True)
+            self.failure_combo.setCurrentIndex(index)
+            self.failure_combo.blockSignals(False)
+
+    def failure_mode_changed(self, index):
+        mode = self.failure_combo.itemData(index)
+        c = self.controller
+        if mode not in ('pause', 'continue') or mode == c.failure_mode():
+            return
+        if mode == 'continue':
+            answer = QMessageBox.warning(
+                self, 'Allow downloads without VPN protection?',
+                'Public IP exposure warning\n\n'
+                'If the VPN connection fails or drops, Aevora will continue current torrent '
+                'downloads without VPN protection until the VPN reconnects. Peers, trackers and '
+                'other parties will see your real public IP address, and torrent traffic will use '
+                'your normal internet connection outside the VPN kill switch.\n\n'
+                'Aevora will automatically move downloads back to protected mode and the isolated '
+                'VPN kill switch when the VPN reconnects. Partial files are preserved.\n\n'
+                'Select Yes only if you explicitly consent to unprotected downloading.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                self._sync_failure_combo()
+                return
+            try:
+                c.set_failure_mode('continue', confirmed=True)
+            except VpnError as exc:
+                QMessageBox.warning(self, 'VPN failure mode', str(exc))
+                self._sync_failure_combo()
+                return
+        else:
+            c.set_failure_mode('pause')
+        self.refresh()
 
     def mode_changed(self, index):
         protected = bool(self.mode.itemData(index))

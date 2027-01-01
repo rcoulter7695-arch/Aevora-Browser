@@ -33,7 +33,9 @@ pkexec firewall activation has not been performed on the build host.
 Automated tests use a fake local HTTP API, fake token, fake route probe and
 injected launcher.
 """
+import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -46,6 +48,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -67,6 +70,43 @@ WORKER_RUNTIME_DIR = '/usr/local/libexec/aevora-worker-runtime'
 WORKER_PYTHON_INSTALLED = WORKER_RUNTIME_DIR + '/bin/python3.12'
 WORKER_APP_DIR = WORKER_RUNTIME_DIR + '/app'
 RISEUP_API_STATES = frozenset(('on', 'off', 'starting', 'stopping', 'failed'))
+RISEUP_GATEWAY_URL = 'https://api.black.riseup.net/3/config/eip-service.json'
+DEFAULT_PREFERRED_LOCATIONS = ('Miami', 'Montreal')
+DEFAULT_EXCLUDED_LOCATIONS = ('California',)
+CALIFORNIA_LOCATION_NAMES = frozenset((
+    'california', 'san francisco', 'los angeles', 'san jose', 'san diego',
+    'sacramento', 'fresno', 'oakland', 'long beach', 'bakersfield', 'anaheim',
+    'riverside', 'stockton', 'irvine', 'santa ana', 'santa barbara', 'berkeley',
+    'palo alto', 'mountain view', 'sunnyvale', 'pasadena', 'santa monica',
+    'san bernardino', 'santa clara', 'santa cruz', 'monterey', 'ventura',
+    'modesto', 'chico', 'redding', 'eureka', 'los gatos', 'burbank',
+    'glendale', 'torrance', 'pomona', 'escondido', 'oceanside', 'hayward',
+    'fremont', 'vallejo', 'fairfield', 'visalia', 'salinas', 'lancaster',
+    'palmdale', 'thousand oaks', 'simi valley', 'concord', 'roseville',
+    'elk grove', 'culver city', 'santa rosa', 'ontario', 'rancho cucamonga',
+    'garden grove', 'orange', 'fullerton', 'costa mesa', 'newport beach',
+    'laguna beach', 'malibu', 'beverly hills', 'santa clarita', 'san mateo',
+    'redwood city', 'menlo park', 'cupertino', 'campbell', 'los altos',
+    'walnut creek', 'san ramon', 'dublin', 'livermore', 'tracy', 'manteca',
+    'turlock', 'merced', 'madera', 'hanford', 'porterville', 'delano',
+    'wasco', 'shafter', 'tehachapi', 'ridgecrest', 'victorville', 'hesperia',
+    'apple valley', 'tustin', 'orange', 'yorba linda', 'placentia',
+    'brea', 'la habra', 'westminster', 'fountain valley', 'huntington beach',
+    'seal beach', 'cerritos', 'lakewood', 'downey', 'norwalk', 'whittier',
+    'compton', 'carson', 'redondo beach', 'manhattan beach', 'hermosa beach',
+    'el segundo', 'inglewood', 'hawthorne', 'lawndale', 'gardena',
+))
+LOCATION_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .'_-]{0,63}$")
+MAX_LOCATION_LABELS = 32
+MAX_GATEWAYS = 256
+DEFAULT_AUTO_SWITCH_DWELL = 45.0
+DEFAULT_POOR_GRACE = 20.0
+DEFAULT_SWITCH_COOLDOWN = 120.0
+DEFAULT_SWITCH_WINDOW = 600.0
+DEFAULT_MAX_SWITCHES = 3
+DEFAULT_POOR_RATE = 192 * 1024
+DEFAULT_POOR_SEEDS = 2
+DEFAULT_POOR_PEERS = 4
 RISEUP_LINUX_BINARIES = (
     '/usr/bin/riseup-vpn',
     '/usr/local/bin/riseup-vpn',
@@ -485,6 +525,365 @@ def vpn_route_interfaces(route_text=None):
     return sorted(names)
 
 
+def norm_location(value):
+    if not isinstance(value, str):
+        return ''
+    text = value.strip().casefold().replace('_', ' ').replace('-', ' ')
+    return re.sub(r'\s+', ' ', text)
+
+
+def parse_location_list(raw):
+    """Parse a comma/newline separated location list into unique labels."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = []
+        for item in raw:
+            if isinstance(item, str):
+                parts.extend(re.split(r'[,\n;]', item))
+    elif isinstance(raw, str):
+        parts = re.split(r'[,\n;]', raw)
+    else:
+        raise ValueError('Location profile must be a list of place names.')
+    out = []
+    seen = set()
+    for part in parts:
+        label = part.strip()
+        if not label:
+            continue
+        if not LOCATION_LABEL_RE.fullmatch(label):
+            raise ValueError('Invalid location label: ' + label[:40])
+        key = norm_location(label)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(label)
+        if len(out) > MAX_LOCATION_LABELS:
+            raise ValueError('Too many locations in the profile.')
+    return out
+
+
+def is_excluded_location(location, country_code='', excluded=DEFAULT_EXCLUDED_LOCATIONS):
+    """Return True when a gateway location matches any excluded place."""
+    terms = set()
+    if isinstance(excluded, str):
+        try:
+            excluded = parse_location_list(excluded)
+        except ValueError:
+            excluded = []
+    for item in excluded or ():
+        key = norm_location(item)
+        if key:
+            terms.add(key)
+    if not terms:
+        return False
+    loc = norm_location(location)
+    cc = norm_location(country_code)
+    if loc and loc in terms:
+        return True
+    california_terms = {'california', 'us ca', 'us-california', 'ca california'}
+    if terms & california_terms:
+        if loc in CALIFORNIA_LOCATION_NAMES:
+            return True
+    if cc and cc in terms:
+        return True
+    return False
+
+
+def discover_riseup_gateways(opener=None, url=None, timeout=8.0):
+    """Fetch RiseupVPN's public gateway list and return validated metadata."""
+    url = url or RISEUP_GATEWAY_URL
+    if opener is None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, headers={'User-Agent': 'Aevora-RC16',
+                                                   'Accept': 'application/json'})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(2 * 1024 * 1024 + 1)
+    except Exception as exc:
+        raise RiseupApiError('Could not discover RiseupVPN gateways: %s' % str(exc)[:160])
+    if len(raw) > 2 * 1024 * 1024:
+        raise RiseupApiError('RiseupVPN gateway list is too large.')
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except Exception:
+        raise RiseupApiError('RiseupVPN gateway list is not valid JSON.')
+    if not isinstance(data, dict):
+        raise RiseupApiError('RiseupVPN gateway list has an unexpected format.')
+    locations = {}
+    raw_locations = data.get('locations')
+    if isinstance(raw_locations, dict):
+        for name, meta in list(raw_locations.items())[:MAX_LOCATION_LABELS * 4]:
+            if not isinstance(name, str) or not LOCATION_LABEL_RE.fullmatch(name.strip()):
+                continue
+            name = name.strip()
+            meta = meta if isinstance(meta, dict) else {}
+            cc = meta.get('country_code') if isinstance(meta.get('country_code'), str) else ''
+            state = meta.get('state') if isinstance(meta.get('state'), str) else ''
+            locations[name] = {'name': name, 'country_code': cc[:8], 'state': state[:40],
+                               'timezone': str(meta.get('timezone') or '')[:8]}
+    gateways = []
+    seen = set()
+    for gw in (data.get('gateways') if isinstance(data.get('gateways'), list) else [])[:512]:
+        if not isinstance(gw, dict):
+            continue
+        host = str(gw.get('host') or '').strip().lower()
+        ip = str(gw.get('ip_address') or '').strip()
+        location = str(gw.get('location') or gw.get('location_name') or '').strip()
+        try:
+            ipaddress.IPv4Address(ip)
+        except ValueError:
+            continue
+        if not host or len(host) > 253 or any(c.isspace() for c in host) or '..' in host:
+            continue
+        if not LOCATION_LABEL_RE.fullmatch(location):
+            continue
+        ports = []
+        transports = []
+        caps = gw.get('capabilities') if isinstance(gw.get('capabilities'), dict) else {}
+        for tr in caps.get('transport') or []:
+            if not isinstance(tr, dict):
+                continue
+            ttype = str(tr.get('type') or '')
+            if ttype:
+                transports.append(ttype[:16])
+            if ttype != 'openvpn':
+                continue
+            for port in tr.get('ports') or []:
+                try:
+                    p = int(port)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= p <= 65535 and p not in ports:
+                    ports.append(p)
+        key = (host, ip, location)
+        if key in seen:
+            continue
+        seen.add(key)
+        if location not in locations:
+            locations[location] = {'name': location, 'country_code': '', 'state': '', 'timezone': ''}
+        gateways.append({'host': host, 'ip': ip, 'location': location,
+                         'country_code': locations[location].get('country_code', ''),
+                         'state': locations[location].get('state', ''),
+                         'ports': sorted(ports), 'transports': sorted(set(transports))})
+        if len(gateways) >= MAX_GATEWAYS:
+            break
+    if not gateways:
+        raise RiseupApiError('No RiseupVPN OpenVPN gateways were found in its configuration.')
+    return {'locations': locations, 'gateways': gateways, 'fetched_at': time.time(),
+            'source': url}
+
+
+def server_memory_path():
+    base = os.environ.get('AEVORA_VPN_MEMORY')
+    if base:
+        return Path(base)
+    data_home = os.environ.get('XDG_DATA_HOME')
+    if not data_home:
+        data_home = os.path.join(os.path.expanduser('~'), '.local', 'share')
+    return Path(data_home) / 'aevora' / 'vpn_servers.json'
+
+
+class GatewayProfile:
+    """Local preferred/excluded locations and remembered reliable servers."""
+
+    def __init__(self, settings=None, memory_path=None, now=None):
+        self.settings = settings
+        self.memory_path = Path(memory_path) if memory_path else server_memory_path()
+        self._memory = None
+        self._lock = threading.Lock()
+        self._now = now or time.time
+
+    def _value(self, key):
+        if self.settings is None:
+            return None
+        try:
+            return self.settings.value(key, None)
+        except Exception:
+            return None
+
+    def preferred(self):
+        raw = self._value('vpn/preferredLocations')
+        if raw is None:
+            return list(DEFAULT_PREFERRED_LOCATIONS)
+        try:
+            return parse_location_list(raw)
+        except ValueError:
+            return list(DEFAULT_PREFERRED_LOCATIONS)
+
+    def excluded(self):
+        raw = self._value('vpn/excludedLocations')
+        if raw is None:
+            return list(DEFAULT_EXCLUDED_LOCATIONS)
+        try:
+            return parse_location_list(raw)
+        except ValueError:
+            return list(DEFAULT_EXCLUDED_LOCATIONS)
+
+    def set_profile(self, preferred, excluded):
+        preferred = parse_location_list(preferred)
+        excluded = parse_location_list(excluded)
+        if self.settings is not None:
+            self.settings.setValue('vpn/preferredLocations', ', '.join(preferred))
+            self.settings.setValue('vpn/excludedLocations', ', '.join(excluded))
+            try:
+                self.settings.sync()
+            except Exception:
+                pass
+        return preferred, excluded
+
+    def _load_memory(self):
+        with self._lock:
+            if self._memory is not None:
+                return self._memory
+            data = {'version': 1, 'locations': {}, 'servers': {}}
+            try:
+                raw = json.loads(self.memory_path.read_text(encoding='utf-8'))
+                if isinstance(raw, dict):
+                    for section in ('locations', 'servers'):
+                        source = raw.get(section)
+                        if isinstance(source, dict):
+                            clean = {}
+                            for key, item in list(source.items())[:100]:
+                                if isinstance(key, str) and len(key) <= 253 and isinstance(item, dict):
+                                    clean[key] = dict(item)
+                            data[section] = clean
+            except Exception:
+                pass
+            self._memory = data
+            return data
+
+    def _save_memory(self):
+        data = self._load_memory()
+        try:
+            self.memory_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = self.memory_path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding='utf-8')
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self.memory_path)
+        except OSError:
+            pass
+
+    def memory_summary(self):
+        data = self._load_memory()
+        rows = []
+        for name, item in data.get('locations', {}).items():
+            if int(item.get('successes', 0) or 0) > 0:
+                rows.append((name, int(item.get('successes', 0) or 0),
+                             float(item.get('last_success', 0) or 0)))
+        rows.sort(key=lambda r: (-r[1], -r[2]))
+        return rows
+
+    def allowed_locations(self, discovery, now=None):
+        now = self._now() if now is None else float(now)
+        preferred = self.preferred()
+        excluded = self.excluded()
+        preferred_keys = {norm_location(p): i for i, p in enumerate(preferred)}
+        names = set()
+        gateways_by_location = {}
+        meta_by_location = {}
+        for gw in (discovery or {}).get('gateways', []):
+            loc = gw.get('location', '')
+            if not loc:
+                continue
+            if is_excluded_location(loc, gw.get('country_code', ''), excluded):
+                continue
+            names.add(loc)
+            gateways_by_location.setdefault(loc, []).append(gw)
+        for name, meta in ((discovery or {}).get('locations') or {}).items():
+            if name in names:
+                meta_by_location[name] = meta
+        data = self._load_memory()
+        rows = []
+        for name in names:
+            key = norm_location(name)
+            meta = meta_by_location.get(name) or {}
+            memory = data.get('locations', {}).get(name, {})
+            successes = int(memory.get('successes', 0) or 0)
+            failures = int(memory.get('failures', 0) or 0)
+            cooldown = float(memory.get('cooldown_until', 0) or 0)
+            last_speed = float(memory.get('last_speed_bps', 0) or 0)
+            cooling = cooldown > now
+            score = successes * 10.0 - failures * 4.0 - (1000.0 if cooling else 0.0)
+            score += min(last_speed / (1024 * 1024), 20.0) * 0.25
+            pref_index = preferred_keys.get(key)
+            rows.append({
+                'location': name,
+                'country_code': meta.get('country_code', '') or gateways_by_location[name][0].get('country_code', ''),
+                'preferred': pref_index is not None,
+                'preferred_index': pref_index if pref_index is not None else 10 ** 6,
+                'reliable': successes > 0 and failures <= successes,
+                'successes': successes, 'failures': failures,
+                'cooling': cooling, 'score': score,
+                'last_success': float(memory.get('last_success', 0) or 0),
+                'last_error': str(memory.get('last_error', '') or '')[:120],
+                'gateways': gateways_by_location[name],
+            })
+        rows.sort(key=lambda r: (r['preferred_index'], -r['score'], r['location']))
+        return rows
+
+    def choose_location(self, discovery, current='', avoid=(), pinned='', now=None):
+        rows = self.allowed_locations(discovery, now=now)
+        names = [r['location'] for r in rows]
+        by_key = {norm_location(n): n for n in names}
+        if pinned:
+            match = by_key.get(norm_location(pinned))
+            if match:
+                return match
+        avoid_keys = {norm_location(x) for x in avoid if x}
+        current_key = norm_location(current)
+        for name in names:
+            key = norm_location(name)
+            if key in avoid_keys or key == current_key:
+                continue
+            return name
+        return names[0] if names else ''
+
+    def record_success(self, location, host='', ip='', rate_bps=None, now=None):
+        if not location:
+            return
+        now = self._now() if now is None else float(now)
+        data = self._load_memory()
+        loc = data['locations'].setdefault(location, {})
+        loc['successes'] = int(loc.get('successes', 0) or 0) + 1
+        loc['consecutive_failures'] = 0
+        loc['cooldown_until'] = 0
+        loc['last_success'] = now
+        loc['last_connected'] = now
+        if rate_bps is not None:
+            try:
+                loc['last_speed_bps'] = float(rate_bps)
+            except (TypeError, ValueError):
+                pass
+        if host:
+            srv = data['servers'].setdefault(host, {})
+            srv.update({'location': location, 'ip': ip or srv.get('ip', ''),
+                        'successes': int(srv.get('successes', 0) or 0) + 1,
+                        'last_success': now, 'last_connected': now, 'last_error': ''})
+        self._save_memory()
+
+    def record_failure(self, location, host='', error='', cooldown=120.0, now=None):
+        now = self._now() if now is None else float(now)
+        data = self._load_memory()
+        if location:
+            loc = data['locations'].setdefault(location, {})
+            loc['failures'] = int(loc.get('failures', 0) or 0) + 1
+            loc['consecutive_failures'] = int(loc.get('consecutive_failures', 0) or 0) + 1
+            loc['last_failure'] = now
+            loc['cooldown_until'] = max(float(loc.get('cooldown_until', 0) or 0),
+                                        now + max(0.0, float(cooldown)))
+            loc['last_error'] = str(error or '')[:120]
+        if host:
+            srv = data['servers'].setdefault(host, {})
+            srv['failures'] = int(srv.get('failures', 0) or 0) + 1
+            srv['last_failure'] = now
+            srv['last_error'] = str(error or '')[:120]
+        self._save_memory()
+
+
 class RiseupApiClient:
     """Small client for RiseupVPN's official Linux local web API."""
 
@@ -507,12 +906,18 @@ class RiseupApiClient:
     def endpoint(self):
         return 'http://%s:%d' % (self.host, self.port)
 
-    def _request(self, path, timeout=None, allow_remote_close=False):
+    def _request(self, path, timeout=None, allow_remote_close=False, method='GET', form=None):
         token = self._token_reader()
+        body = None
+        headers = {'X-Auth-Token': token, 'Accept': 'text/plain'}
+        if form is not None:
+            body = urllib.parse.urlencode(form).encode('utf-8')
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
         request = urllib.request.Request(
             self.endpoint + path,
-            headers={'X-Auth-Token': token, 'Accept': 'text/plain'},
-            method='GET',
+            data=body,
+            headers=headers,
+            method=method,
         )
         try:
             with self._opener.open(request, timeout=self.timeout if timeout is None else timeout) as response:
@@ -557,6 +962,40 @@ class RiseupApiClient:
         # /vpn/quit calls os.Exit(0) before writing a response in some builds.
         return self._request('/vpn/quit', timeout=timeout, allow_remote_close=True)
 
+    def current_gateway(self, timeout=None):
+        body = self._request('/vpn/gw/get', timeout=timeout).strip()
+        if not body:
+            return ''
+        host = body.splitlines()[0].strip().lower()
+        if len(host) > 253 or any(c.isspace() for c in host) or any(c in host for c in '/\\'):
+            raise RiseupApiError('RiseupVPN returned an invalid gateway name.')
+        return host
+
+    def location_list(self, timeout=None):
+        body = self._request('/vpn/gw/list', timeout=timeout)
+        try:
+            data = json.loads(body)
+        except Exception:
+            raise RiseupApiError('RiseupVPN returned an invalid location list.')
+        if not isinstance(data, dict):
+            raise RiseupApiError('RiseupVPN returned an invalid location list.')
+        out = {}
+        for key, value in list(data.items())[:MAX_LOCATION_LABELS * 4]:
+            if isinstance(key, str) and LOCATION_LABEL_RE.fullmatch(key.strip()):
+                try:
+                    out[key.strip()] = float(value)
+                except (TypeError, ValueError):
+                    pass
+        return out
+
+    def set_location(self, label, timeout=None):
+        if not isinstance(label, str) or not LOCATION_LABEL_RE.fullmatch(label.strip()):
+            raise ValueError('Invalid RiseupVPN location label.')
+        # The official web API reads the location from the form field named
+        # 'transport' and then reconnects the VPN with that manual location.
+        return self._request('/vpn/gw/set', timeout=timeout or 15.0,
+                             method='POST', form={'transport': label.strip()})
+
 
 class RiseupIsolatedController:
     """Production Linux RiseupVPN protection in an isolated network namespace.
@@ -578,7 +1017,11 @@ class RiseupIsolatedController:
                  setup_timeout=65.0, log_path=None, readiness_fn=None,
                  startup_delay=2.0, token_reader=None, token_path=None,
                  port_picker=None, control_path=None, process_fn=None,
-                 session_timeout=43200):
+                 session_timeout=43200, gateway_fetcher=None, gateway_profile=None,
+                 server_memory_path=None, auto_recover_poor=True,
+                 poor_dwell=None, poor_grace=None, switch_cooldown=None,
+                 switch_window=None, max_switches=None, gateway_timeout=20.0,
+                 connect_retry_delay=2.5, connect_restart_after=10.0):
         self.settings = settings
         self.platform = platform or current_platform()
         self.helper_path = helper_path or RISEUP_ISOLATED_HELPER
@@ -599,6 +1042,10 @@ class RiseupIsolatedController:
         self.sleep = time.sleep
         self.launch_timeout = float(launch_timeout)
         self.connect_timeout = float(connect_timeout)
+        self.gateway_timeout = float(gateway_timeout)
+        self.connect_retry_delay = max(0.05, float(connect_retry_delay))
+        self.connect_restart_after = max(self.connect_retry_delay,
+                                         float(connect_restart_after))
         self.client_timeout = float(client_timeout)
         self.setup_timeout = float(setup_timeout)
         self.startup_delay = float(startup_delay)
@@ -631,6 +1078,33 @@ class RiseupIsolatedController:
         self._recover_delay = 5.0
         self._recover_error = ''
         self._lock = threading.Lock()
+        self.profile = gateway_profile or GatewayProfile(
+            settings, memory_path=server_memory_path)
+        self.gateway_fetcher = gateway_fetcher or discover_riseup_gateways
+        self._discovery = None
+        self._discovery_at = 0.0
+        self._location = ''
+        self._gateway_host = ''
+        self._gateway_ip = ''
+        self._requested_location = ''
+        self._connected_at = 0.0
+        self._switch_lock = threading.RLock()
+        self._switch_inflight = False
+        self._switch_last = -1e18
+        self._switch_history = []
+        self._health = {}
+        self._poor_since = 0.0
+        self._auto_recover_poor = bool(auto_recover_poor)
+        self.poor_dwell = float(DEFAULT_AUTO_SWITCH_DWELL if poor_dwell is None else poor_dwell)
+        self.poor_grace = float(DEFAULT_POOR_GRACE if poor_grace is None else poor_grace)
+        self.switch_cooldown = float(DEFAULT_SWITCH_COOLDOWN if switch_cooldown is None else switch_cooldown)
+        self.switch_window = float(DEFAULT_SWITCH_WINDOW if switch_window is None else switch_window)
+        self.max_switches = int(DEFAULT_MAX_SWITCHES if max_switches is None else max_switches)
+        self._pinned_location = ''
+        try:
+            self._pinned_location = str(settings.value('vpn/pinnedLocation', '') or '')
+        except Exception:
+            self._pinned_location = ''
 
     def detect(self, force=False):
         now = self.clock()
@@ -641,6 +1115,7 @@ class RiseupIsolatedController:
         else:
             info = detect_riseup_app(self.platform)
         info['isolated'] = True
+        info['isolated_helper_outdated'] = self.helper_outdated()
         info['isolated_helper_installed'] = self.helper_installed()
         info['isolated_helper_path'] = self.helper_path
         self._detect_cache = info
@@ -661,9 +1136,33 @@ class RiseupIsolatedController:
         except OSError:
             return False
 
+    @staticmethod
+    def _file_sha256(path):
+        digest = hashlib.sha256()
+        with open(path, 'rb') as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def helper_outdated(self):
+        """True when an installed helper/worker differs from this packaged build."""
+        here = Path(__file__).resolve().parent / 'vpn'
+        for installed, packaged_name in (
+                (self.helper_path, 'aevora-riseup-helper.py'),
+                (self.worker_script, 'aevora-vpn-worker.py')):
+            packaged = here / packaged_name
+            if not packaged.is_file() or not os.path.isfile(installed):
+                continue
+            try:
+                if self._file_sha256(installed) != self._file_sha256(packaged):
+                    return True
+            except OSError:
+                return False
+        return False
+
     def helper_installed(self):
         return (os.path.isfile(self.helper_path) and os.access(self.helper_path, os.X_OK)
-                and self.worker_runtime_installed())
+                and self.worker_runtime_installed() and not self.helper_outdated())
 
     def is_active(self):
         return bool(self._active)
@@ -684,8 +1183,410 @@ class RiseupIsolatedController:
             'owned': bool(self._owned),
             'launched': bool(self._launched),
             'isolated': True,
+            'location': self._location,
+            'server': self._gateway_host,
+            'gateway_host': self._gateway_host,
+            'gateway_ip': self._gateway_ip,
+            'requested_location': self._requested_location,
+            'pinned_location': self._pinned_location,
+            'preferred_locations': list(self.profile.preferred()),
+            'excluded_locations': list(self.profile.excluded()),
+            'allowed_locations': [row['location'] for row in
+                                  self.profile.allowed_locations(self._discovery)]
+                                 if self._discovery else [],
+            'switching': bool(self._switch_inflight),
+            'reliable_servers': self.profile.memory_summary(),
             'status': dict(self._last_status),
         }
+
+    def refresh_gateways(self, force=False):
+        """Discover current RiseupVPN gateways; cache briefly."""
+        now = self.clock()
+        if not force and self._discovery is not None and now - self._discovery_at < 300.0:
+            return self._discovery
+        try:
+            data = self.gateway_fetcher()
+            if not isinstance(data, dict) or not data.get('gateways'):
+                raise RiseupApiError('Gateway discovery returned no gateways.')
+            self._discovery = data
+            self._discovery_at = now
+        except Exception:
+            if self._discovery is None:
+                raise
+        return self._discovery
+
+    def allowed_locations(self, discovery=None):
+        try:
+            data = discovery or self.refresh_gateways()
+        except Exception:
+            return []
+        return self.profile.allowed_locations(data)
+
+    def allowed_location_names(self, discovery=None):
+        return [row['location'] for row in self.allowed_locations(discovery)]
+
+    def location_for_gateway(self, host='', ip='', discovery=None):
+        data = discovery or self._discovery or {}
+        host = (host or '').strip().lower()
+        ip = (ip or '').strip()
+        for gw in data.get('gateways') or []:
+            if (host and gw.get('host', '').lower() == host) or (ip and gw.get('ip') == ip):
+                return gw
+        return None
+
+    def _set_pinned_location(self, label):
+        label = (label or '').strip()
+        self._pinned_location = label
+        try:
+            if self.settings is not None:
+                if label:
+                    self.settings.setValue('vpn/pinnedLocation', label)
+                else:
+                    self.settings.remove('vpn/pinnedLocation')
+                self.settings.sync()
+        except Exception:
+            pass
+
+    def set_location_profile(self, preferred, excluded):
+        preferred, excluded = self.profile.set_profile(preferred, excluded)
+        rows = self.allowed_location_names(self._discovery) if self._discovery else []
+        if self._pinned_location and norm_location(self._pinned_location) not in {
+                norm_location(x) for x in rows}:
+            self._set_pinned_location('')
+        if (self._location and is_excluded_location(
+                self._location, '', excluded) and self._active):
+            self._schedule_switch(reason='excluded location configured')
+        return preferred, excluded
+
+    def request_switch(self, location=None):
+        """Manual server switch or preferred-location selection from the UI."""
+        if not location:
+            return False
+        try:
+            discovery = self.refresh_gateways(force=True)
+        except Exception as exc:
+            self._message = str(exc)[:200]
+            return False
+        rows = self.profile.allowed_locations(discovery)
+        by_key = {norm_location(r['location']): r['location'] for r in rows}
+        target = by_key.get(norm_location(location))
+        if not target or is_excluded_location(target, '', self.profile.excluded()):
+            self._message = ('Location "%s" is excluded or not available from RiseupVPN. '
+                             'Choose an allowed location.' % str(location)[:60])
+            return False
+        self._requested_location = target
+        self._set_pinned_location(target)
+        if not self._active or self._user_stopped:
+            self._message = ('Preferred server saved: %s. It will be used when protection starts.' % target)
+            return True
+        if self._switch_inflight:
+            return True
+        self._schedule_switch(target, reason='manual')
+        return True
+
+    def _schedule_switch(self, target=None, reason='manual'):
+        if not self._active or self._user_stopped:
+            return False
+        with self._switch_lock:
+            if self._switch_inflight:
+                return False
+            self._switch_inflight = True
+        def worker():
+            try:
+                self._switch_loop(target, reason)
+            except Exception as exc:
+                with self._lock:
+                    self._recover_error = str(exc)[:160]
+                self._state = 'RECONNECTING'
+                self._message = ('VPN server switch failed: %s. Torrents stay paused while protection is restored.'
+                                 % str(exc)[:140])
+                self._schedule_recovery()
+            finally:
+                with self._switch_lock:
+                    self._switch_inflight = False
+        threading.Thread(target=worker, daemon=True,
+                         name='aevora-riseup-switch').start()
+        return True
+
+    def _attempt_timeout(self):
+        try:
+            return max(0.2, min(float(self.gateway_timeout), float(self.connect_timeout)))
+        except (TypeError, ValueError):
+            return 20.0
+
+    def _connection_candidates(self, discovery, target='', current=''):
+        """Return every permitted location in preference order (excluded never included)."""
+        rows = self.profile.allowed_locations(discovery)
+        names = [row['location'] for row in rows]
+        by_key = {norm_location(name): name for name in names}
+        ordered = []
+
+        def add(name):
+            match = by_key.get(norm_location(name or ''))
+            if match and match not in ordered:
+                ordered.append(match)
+
+        if target:
+            add(target)
+        for name in names:
+            add(name)
+        current_key = norm_location(current or '')
+        if current and current_key != norm_location(target or ''):
+            match = by_key.get(current_key)
+            if match and match in ordered:
+                ordered.remove(match)
+                ordered.append(match)
+        return ordered
+
+    def _connect_target(self, client, target, timeout, pump=None, allow_inactive=False):
+        """Connect to one permitted location inside the isolated namespace.
+
+        RiseupVPN's /vpn/gw/set endpoint restarts the VPN itself: SwitchOff()
+        launches stopVPN(), which sleeps before stopping OpenVPN, while
+        SwitchOn() launches startVPN() only 500 ms later.  That overlap can
+        kill a newly started tunnel.  Wait for the request to settle; if it
+        does not connect, stop completely and issue one explicit clean start
+        with the saved manual location.  This mirrors the reliable rollback
+        start sequence while keeping smart location selection.
+        """
+        timeout = max(0.2, float(timeout))
+        deadline = self.clock() + timeout
+
+        def stopped():
+            if self._user_stopped:
+                return True
+            if not allow_inactive and not self._active:
+                return True
+            return False
+
+        try:
+            initial = client.status()
+        except Exception:
+            initial = ''
+        if initial in ('on', 'starting', 'stopping'):
+            try:
+                client.stop()
+            except Exception:
+                pass
+            until = min(deadline, self.clock() + min(3.0, timeout / 3.0))
+            while self.clock() < until and not stopped():
+                self._pump(pump)
+                try:
+                    st = client.status()
+                except Exception:
+                    st = ''
+                if st in ('off', 'failed'):
+                    break
+                self.sleep(0.15)
+        if stopped():
+            return False, 'stopped', '', '', ''
+        try:
+            client.set_location(target, timeout=min(self.client_timeout + 10.0, 20.0))
+        except Exception as exc:
+            return False, 'location request failed: ' + str(exc)[:100], '', '', ''
+
+        requested_at = self.clock()
+        clean_restart = False
+        last_start = requested_at
+        state = ''
+        tunnel = ''
+        tunnel_ip = ''
+        retry_delay = max(0.05, float(self.connect_retry_delay))
+        restart_after = max(retry_delay, float(self.connect_restart_after))
+
+        def clean_restart_now():
+            try:
+                client.stop()
+            except Exception:
+                pass
+            until = min(deadline, self.clock() + min(4.0, max(0.3, timeout / 4.0)))
+            while self.clock() < until and not stopped():
+                self._pump(pump)
+                try:
+                    st = client.status()
+                except Exception:
+                    st = ''
+                if st in ('off', 'failed'):
+                    break
+                self.sleep(0.12)
+            if stopped():
+                return False
+            try:
+                client.start()
+            except Exception:
+                pass
+            return True
+
+        while self.clock() < deadline and not stopped():
+            self._pump(pump)
+            if self._process is not None and self._process.poll() is not None:
+                return (False, 'the isolated RiseupVPN helper stopped unexpectedly',
+                        state, tunnel, tunnel_ip)
+            try:
+                state = client.status()
+            except Exception:
+                state = ''
+            if state == 'on':
+                hs = self._control({'cmd': 'status'}, timeout=1.5) or {}
+                info = hs.get('state') or {}
+                tunnel = str(info.get('tunnel') or '')
+                tunnel_ip = str(info.get('tunnel_ip') or '')
+                if tunnel and tunnel_ip:
+                    return True, '', state, tunnel, tunnel_ip
+            elapsed = self.clock() - requested_at
+            if not clean_restart:
+                if elapsed >= retry_delay and state in ('off', 'failed'):
+                    if not clean_restart_now():
+                        break
+                    clean_restart = True
+                    last_start = self.clock()
+                elif elapsed >= restart_after:
+                    if not clean_restart_now():
+                        break
+                    clean_restart = True
+                    last_start = self.clock()
+            elif state in ('off', 'failed') and self.clock() - last_start >= retry_delay:
+                try:
+                    client.start()
+                except Exception:
+                    pass
+                last_start = self.clock()
+            self.sleep(0.25)
+        if state == 'on':
+            return (False, 'RiseupVPN reports connected, but the isolated tunnel or torrent worker '
+                           'could not be verified: no active isolated VPN tunnel',
+                    state, tunnel, tunnel_ip)
+        return (False, 'RiseupVPN did not connect inside the isolated namespace in time',
+                state, tunnel, tunnel_ip)
+
+    def _switch_loop(self, target, reason):
+        """Switch server inside the isolated namespace, trying every allowed location."""
+        discovery = self.refresh_gateways(force=True)
+        rows = self.profile.allowed_locations(discovery)
+        if not rows:
+            self._fail_closed_no_locations()
+            return False
+        current = self._location
+        self._state = 'SWITCHING'
+        preferred = target or self.profile.choose_location(
+            discovery, current=current, avoid=(), pinned='', now=self.profile._now())
+        self._message = ('Switching VPN server to %s… Torrents paused; partial files are kept.'
+                         % (preferred or 'another allowed location'))
+        ordered = self._connection_candidates(discovery, target=preferred, current=current)
+        attempts = []
+        last_error = ''
+        for candidate in ordered:
+            if not candidate or candidate in attempts:
+                continue
+            attempts.append(candidate)
+            ok, error = self._switch_once(candidate, reasoning=reason)
+            if ok:
+                return True
+            last_error = error
+            self.profile.record_failure(candidate, error=error,
+                                        cooldown=self.switch_cooldown)
+            if not self._active or self._user_stopped:
+                return False
+        if not self._active or self._user_stopped:
+            return False
+        # Fail closed: keep the namespace and kill switch, but never report PROTECTED.
+        self._state = 'ERROR'
+        self._message = ('Could not switch to an allowed RiseupVPN server (%s). Torrents stopped; partial files remain. '
+                         'Tried permitted locations: %s. VPN protection stays inside the isolated kill-switched namespace.'
+                         % (last_error[:120], ', '.join(attempts)))
+        return False
+
+    def _switch_once(self, target, reasoning='manual'):
+        discovery = self.refresh_gateways(force=True)
+        rows = self.profile.allowed_locations(discovery)
+        allowed_keys = {norm_location(r['location']) for r in rows}
+        if norm_location(target) not in allowed_keys or is_excluded_location(
+                target, '', self.profile.excluded()):
+            return False, '%s is excluded or unavailable' % target
+        try:
+            client = self._client_for()
+        except Exception as exc:
+            return False, 'control API unavailable: ' + str(exc)[:100]
+        ok, error, state, tunnel, tunnel_ip = self._connect_target(
+            client, target, self._attempt_timeout(), allow_inactive=False)
+        if not ok:
+            return False, error
+        if not tunnel or not tunnel_ip:
+            return False, 'no active isolated tunnel after switch'
+        actual_host = self._read_actual_gateway(
+            client, deadline=self.clock() + max(1.0, min(6.0, self._attempt_timeout())))
+        gw = self.location_for_gateway(actual_host, discovery=discovery)
+        if gw is None:
+            try:
+                discovery = self.refresh_gateways(force=True)
+                gw = self.location_for_gateway(actual_host, discovery=discovery)
+            except Exception:
+                gw = None
+        if not actual_host or gw is None:
+            try:
+                client.stop()
+            except Exception:
+                pass
+            return False, 'connected gateway could not be verified (%s)' % (actual_host or 'unknown')[:80]
+        actual_location = gw.get('location', '')
+        if is_excluded_location(actual_location, gw.get('country_code', ''), self.profile.excluded()):
+            # Never keep a connection to an excluded location.
+            try:
+                client.stop()
+            except Exception:
+                pass
+            return False, 'connected to excluded location ' + actual_location
+        with self._lock:
+            self._tunnel = tunnel
+            self._tunnel_ip = tunnel_ip
+        worker = self._start_worker(timeout=20.0)
+        if not worker.get('ok'):
+            return False, worker.get('error') or 'torrent worker did not rebind after switch'
+        now = self.clock()
+        with self._lock:
+            self._location = actual_location
+            self._gateway_host = actual_host
+            self._gateway_ip = str(gw.get('ip') or '')
+            self._requested_location = target
+            self._connected_at = now
+            self._poor_since = 0.0
+            self._switch_last = now
+            self._switch_history.append((now, actual_location))
+            self._active = True
+            self._owned = True
+            self._state = 'PROTECTED'
+            self._message = self._protected_message(actual_location, actual_host, gw.get('ip', ''))
+            self._last_status = {'state': 'on', 'api_port': self._api_port,
+                                 'relay_port': self._relay_port, 'namespace': 'aevora-riseup',
+                                 'gateway': actual_host, 'location': actual_location}
+        self.profile.record_success(actual_location, actual_host, gw.get('ip', ''))
+        return True, ''
+
+    def _fail_closed_no_locations(self):
+        self._state = 'ERROR'
+        self._message = ('All RiseupVPN gateways are excluded by your VPN location profile. '
+                         'Torrents stopped; excluded or unprotected networking is never used.')
+
+    def _protected_message(self, location, host, ip=''):
+        server = location or 'Unknown location'
+        if host:
+            server += ' (' + host + (', ' + ip if ip else '') + ')'
+        return ('RiseupVPN connected in an isolated namespace • kill switch active inside the '
+                'namespace • server ' + server + ' • VPN route via ' + self._tunnel +
+                ' (' + self._tunnel_ip + ') • host route and firewall are unchanged')
+
+    def _read_actual_gateway(self, client, deadline=None):
+        deadline = deadline if deadline is not None else self.clock() + 4.0
+        last = ''
+        while self.clock() < deadline and not self._user_stopped:
+            try:
+                last = client.current_gateway()
+                if last:
+                    return last
+            except Exception:
+                last = ''
+            self.sleep(0.2)
+        return last
 
     def _read_token(self):
         if self._token_reader is not None:
@@ -785,6 +1686,12 @@ class RiseupIsolatedController:
         self._tunnel = ''
         self._tunnel_ip = ''
         self._worker_socket = ''
+        self._location = ''
+        self._gateway_host = ''
+        self._gateway_ip = ''
+        self._connected_at = 0.0
+        self._poor_since = 0.0
+        self._health = {}
         self._state = 'OFF'
         self._message = ''
         self._last_status = {}
@@ -959,9 +1866,16 @@ class RiseupIsolatedController:
                 prompt('download', message)
             raise RiseupAppError(message, download_needed=True)
         if not self.helper_installed():
-            message = ('The isolated RiseupVPN helper is not installed. Open Downloads → VPN protection '
-                       'and choose "Install Riseup helper…" (administrator approval is needed once). '
-                       'Aevora does not fall back to host-wide VPN protection. Torrents were not started.')
+            if self.helper_outdated():
+                message = ('The installed isolated RiseupVPN helper is outdated. Open Downloads → VPN '
+                           'protection and choose "Upgrade Riseup helper…" (administrator approval is '
+                           'needed). Aevora does not fall back to host-wide VPN protection. Torrents '
+                           'were not started.')
+            else:
+                message = ('The isolated RiseupVPN helper is not installed. Open Downloads → VPN '
+                           'protection and choose "Install Riseup helper…" (administrator approval is '
+                           'needed once). Aevora does not fall back to host-wide VPN protection. '
+                           'Torrents were not started.')
             self._fail_inactive()
             raise RiseupAppError(message)
         if not self.worker_runtime_installed():
@@ -982,6 +1896,24 @@ class RiseupIsolatedController:
                 return res
             self.disconnect()
 
+        try:
+            discovery = self.refresh_gateways(force=True)
+        except Exception as exc:
+            self._fail_inactive()
+            raise RiseupAppError('Could not discover RiseupVPN gateways: %s. Torrents were not started.'
+                                 % str(exc)[:180])
+        rows = self.profile.allowed_locations(discovery)
+        if not rows:
+            self._fail_inactive()
+            self._fail_closed_no_locations()
+            raise RiseupAppError(self._message)
+        candidates = self._connection_candidates(
+            discovery, target=self._pinned_location or self._requested_location)
+        if not candidates:
+            self._fail_inactive()
+            self._fail_closed_no_locations()
+            raise RiseupAppError(self._message)
+
         self._user_stopped = False
         self._recover_error = ''
         runtime = self._make_runtime_dir()
@@ -1001,6 +1933,8 @@ class RiseupIsolatedController:
                 '--client-pid', str(os.getpid()),
                 '--client-start', _proc_starttime(os.getpid()),
                 '--timeout', str(self.session_timeout)]
+        for excluded_label in self.profile.excluded():
+            args.extend(['--exclude-location', excluded_label])
         command = self.privilege_prefix + args
         log_handle = None
         try:
@@ -1050,41 +1984,77 @@ class RiseupIsolatedController:
         if not initialized:
             self._cleanup_failed()
             raise RiseupAppError('RiseupVPN did not finish starting in the isolated namespace: ' + (note or 'unknown') + '. Torrents were not started.')
-        try:
-            self._client_for().start()
-        except Exception as exc:
-            self._cleanup_failed()
-            raise RiseupAppError('Could not connect RiseupVPN in the isolated namespace: ' + str(exc)[:160] + '. Torrents were not started.')
-        deadline = self.clock() + min(self.connect_timeout, 60.0)
-        state = ''
-        start_attempts = 1
-        last_start = self.clock()
-        while self.clock() < deadline:
-            self._pump(pump)
-            if self._process is not None and self._process.poll() is not None:
+        connected = False
+        actual_host = ''
+        actual_location = ''
+        gw = None
+        chosen_target = candidates[0]
+        tunnel = ''
+        tunnel_ip = ''
+        last_error = ''
+        checked = []
+        for index, target in enumerate(candidates):
+            if self._user_stopped:
                 break
-            try:
-                state = self._client_for().status()
-            except Exception:
-                state = ''
-            if state == 'on':
-                break
-            # The installed RiseupVPN app can accept /vpn/start while its
-            # backend is still initializing and report off/failed.  Retry the
-            # documented start request after the backend is ready instead of
-            # treating the first transient refusal as a hard failure.
-            now = self.clock()
-            if state in ('off', 'failed') and start_attempts < 6 and now - last_start >= 2.5:
+            checked.append(target)
+            self._state = 'CONNECTING'
+            self._message = ('Connecting RiseupVPN in the isolated namespace: trying %s (%d/%d)…'
+                             % (target, index + 1, len(candidates)))
+            ok, error, state, tunnel, tunnel_ip = self._connect_target(
+                self._client_for(), target, self._attempt_timeout(), pump=pump,
+                allow_inactive=True)
+            if not ok:
+                last_error = error
+                self.profile.record_failure(target, error=error)
+                if 'helper stopped unexpectedly' in error:
+                    break
+                continue
+            host = self._read_actual_gateway(
+                self._client_for(),
+                deadline=self.clock() + max(1.0, min(6.0, self._attempt_timeout())))
+            gw = self.location_for_gateway(host, discovery=discovery)
+            if gw is None:
                 try:
-                    self._client_for().start()
+                    discovery = self.refresh_gateways(force=True)
+                    gw = self.location_for_gateway(host, discovery=discovery)
+                except Exception:
+                    gw = None
+            if not host or gw is None:
+                last_error = ('RiseupVPN connected, but its gateway could not be verified against '
+                              'the current gateway list (%s)' % (host or 'unknown')[:80])
+                self.profile.record_failure(target, host, 'unverified gateway')
+                try:
+                    self._client_for().stop()
                 except Exception:
                     pass
-                start_attempts += 1
-                last_start = now
-            self.sleep(0.25)
-        if state != 'on':
+                continue
+            actual_location = gw.get('location', '')
+            if is_excluded_location(actual_location, gw.get('country_code', ''),
+                                    self.profile.excluded()):
+                try:
+                    self._client_for().stop()
+                except Exception:
+                    pass
+                self.profile.record_failure(actual_location, host, 'excluded gateway')
+                last_error = ('RiseupVPN connected to excluded location %s. Aevora stopped it '
+                              'and did not start torrents.' % actual_location)
+                continue
+            actual_host = host
+            chosen_target = target
+            connected = True
+            break
+        if not connected or not tunnel or not tunnel_ip:
             self._cleanup_failed()
-            raise RiseupAppError('RiseupVPN did not connect inside the isolated namespace in time. Torrents were not started.')
+            if last_error and 'tunnel or torrent worker could not be verified' in last_error:
+                raise RiseupAppError(last_error + '. Torrents were not started.')
+            if last_error and 'excluded location' in last_error:
+                raise RiseupAppError(last_error)
+            if last_error and 'gateway could not be verified' in last_error:
+                raise RiseupAppError(last_error + '. Torrents were not started to avoid using an excluded server.')
+            raise RiseupAppError(
+                'RiseupVPN did not connect inside the isolated namespace after trying permitted '
+                'locations: %s. Tried: %s. Torrents were not started.'
+                % ((last_error or 'connection timed out')[:180], ', '.join(checked)))
         locked = self._control({'cmd': 'lock-dns'}, timeout=8.0)
         if not locked or not locked.get('ok'):
             error = (locked or {}).get('error') or 'DNS lock failed'
@@ -1097,18 +2067,28 @@ class RiseupIsolatedController:
             raise RiseupAppError('RiseupVPN reports connected, but the isolated tunnel or torrent worker could not be verified: ' + error[:200] + '. Torrents were not started.')
         hs = self._control({'cmd': 'status'}, timeout=2.0) or {}
         info2 = hs.get('state') or {}
-        self._tunnel = str(info2.get('tunnel') or 'tun0')
+        self._tunnel = str(info2.get('tunnel') or tunnel or 'tun0')
+        self._tunnel_ip = str(info2.get('tunnel_ip') or tunnel_ip or self._tunnel_ip)
+        self._location = actual_location
+        self._gateway_host = actual_host
+        self._gateway_ip = str(gw.get('ip') or '')
+        self._requested_location = chosen_target
+        self._connected_at = self.clock()
         self._active = True
         self._owned = True
         self._launched = True
         self._state = 'PROTECTED'
-        self._message = ('RiseupVPN connected in an isolated namespace • kill switch active inside the '
-                         'namespace • VPN route via ' + self._tunnel + ' (' + self._tunnel_ip + ') • '
-                         'host route and firewall are unchanged')
+        self._message = self._protected_message(actual_location, actual_host, gw.get('ip', ''))
         self._last_status = {'state': 'on', 'api_port': self._api_port,
-                             'relay_port': self._relay_port, 'namespace': 'aevora-riseup'}
+                             'relay_port': self._relay_port, 'namespace': 'aevora-riseup',
+                             'gateway': actual_host, 'location': actual_location}
         self._recover_delay = 5.0
         self._recover_error = ''
+        self._poor_since = 0.0
+        # Cooldown applies between switches, not to the initial connection.
+        self._switch_last = -1e18
+        self._switch_history = []
+        self.profile.record_success(actual_location, actual_host, gw.get('ip', ''))
         return self._status_dict()
 
     def _lost(self, message, reconnect=True):
@@ -1159,6 +2139,7 @@ class RiseupIsolatedController:
             relay = self._control({'cmd': 'relay-start'}, timeout=8.0)
             if not relay or not relay.get('ok'):
                 return False, 'API relay could not restart'
+        relaunched = False
         if not pids.get('vpn'):
             launched = self._control({'cmd': 'launch-vpn'}, timeout=10.0)
             if not launched or not launched.get('ok'):
@@ -1169,42 +2150,165 @@ class RiseupIsolatedController:
             ready, note = self._wait_for_initialization()
             if not ready:
                 return False, note or 'app did not initialize'
+            relaunched = True
         try:
-            status = self._client_for().status()
+            discovery = self.refresh_gateways(force=True)
+            rows = self.profile.allowed_locations(discovery)
         except Exception as exc:
-            return False, 'control API not answering: ' + str(exc)[:120]
-        start_issued = False
-        deadline = self.clock() + 45.0
-        while self.clock() < deadline and self._active and not self._user_stopped:
-            hs = self._control({'cmd': 'status'}, timeout=2.0)
-            if hs and hs.get('ok'):
-                info = hs.get('state') or {}
-                if (info.get('tunnel') and info.get('tunnel_ip') and status == 'on'):
-                    res = self._start_worker(timeout=15.0)
-                    if res.get('ok'):
-                        with self._lock:
-                            self._tunnel = str(info.get('tunnel') or self._tunnel or 'tun0')
-                        return True, ''
-                    return False, res.get('error') or 'worker did not bind'
-            try:
-                status = self._client_for().status()
-            except Exception as exc:
-                return False, 'control API not answering: ' + str(exc)[:120]
-            # While RiseupVPN reports 'on' it may still be establishing the tunnel and
-            # retrying gateways itself. Do not stop/start it during that window.
-            if status in ('off', 'failed'):
-                if not start_issued:
-                    self._control({'cmd': 'cleanup-stale-tun'}, timeout=10.0)
-                    try:
-                        self._client_for().start()
-                        start_issued = True
-                    except Exception:
-                        pass
-            self.sleep(0.5)
-        return False, 'RiseupVPN did not reconnect in time'
+            return False, 'gateway list unavailable: ' + str(exc)[:100]
+        if not rows:
+            self._fail_closed_no_locations()
+            return False, self._message
+        requested = self._requested_location or self._location
+        candidates = self._connection_candidates(discovery, target=requested,
+                                                 current=self._location)
+        if not candidates:
+            self._fail_closed_no_locations()
+            return False, self._message
+        client = self._client_for()
+        last_error = ''
+        checked = []
+        for index, target in enumerate(candidates):
+            if not self._active or self._user_stopped:
+                return False, 'stopped'
+            checked.append(target)
+            self._state = 'RECONNECTING'
+            self._message = ('Reconnecting RiseupVPN inside the isolated namespace: trying %s (%d/%d)… '
+                             'Torrents paused; partial files kept.'
+                             % (target, index + 1, len(candidates)))
+            ok, error, state, tunnel, tunnel_ip = self._connect_target(
+                client, target, self._attempt_timeout(), allow_inactive=False)
+            if not ok:
+                last_error = error
+                self.profile.record_failure(target, error=error, cooldown=self.switch_cooldown)
+                if 'helper stopped unexpectedly' in error:
+                    break
+                continue
+            host = self._read_actual_gateway(
+                client, deadline=self.clock() + max(1.0, min(4.0, self._attempt_timeout())))
+            gw = self.location_for_gateway(host, discovery=discovery)
+            if gw is None:
+                try:
+                    discovery = self.refresh_gateways(force=True)
+                    gw = self.location_for_gateway(host, discovery=discovery)
+                except Exception:
+                    gw = None
+            if not host or gw is None:
+                last_error = ('connected gateway could not be verified (%s)'
+                              % (host or 'unknown')[:80])
+                self.profile.record_failure(target, host, 'unverified gateway',
+                                            cooldown=self.switch_cooldown)
+                try:
+                    client.stop()
+                except Exception:
+                    pass
+                continue
+            location = gw.get('location', '')
+            if is_excluded_location(location, gw.get('country_code', ''), self.profile.excluded()):
+                try:
+                    client.stop()
+                except Exception:
+                    pass
+                self.profile.record_failure(location, host, 'excluded gateway',
+                                            cooldown=self.switch_cooldown)
+                last_error = 'connected to excluded location ' + location
+                continue
+            res = self._start_worker(timeout=15.0)
+            if not res.get('ok'):
+                last_error = res.get('error') or 'worker did not bind'
+                try:
+                    client.stop()
+                except Exception:
+                    pass
+                continue
+            now = self.clock()
+            with self._lock:
+                self._tunnel = tunnel or self._tunnel or 'tun0'
+                self._tunnel_ip = tunnel_ip or self._tunnel_ip
+                self._location = location
+                self._gateway_host = host
+                self._gateway_ip = str(gw.get('ip') or '')
+                self._requested_location = target or location
+                self._connected_at = now
+                self._poor_since = 0.0
+                self._state = 'PROTECTED'
+                self._message = self._protected_message(location, host, gw.get('ip', ''))
+                self._last_status = {'state': 'on', 'api_port': self._api_port,
+                                     'relay_port': self._relay_port,
+                                     'namespace': 'aevora-riseup',
+                                     'gateway': host, 'location': location}
+            self.profile.record_success(location, host, gw.get('ip', ''))
+            self._recover_delay = 5.0
+            self._recover_error = ''
+            return True, ''
+        if not self._active or self._user_stopped:
+            return False, 'stopped'
+        return False, ('RiseupVPN did not reconnect in time (tried %s): %s'
+                       % (', '.join(checked), (last_error or 'connection timed out')[:120]))
+
+    def report_health(self, health=None):
+        """Torrent health report; may trigger automatic poor-server recovery."""
+        if not isinstance(health, dict):
+            return False
+        self._health = dict(health)
+        if not self._active or self._user_stopped or self._state != 'PROTECTED':
+            return False
+        if not self._auto_recover_poor or self._switch_inflight or self._recover_inflight:
+            return False
+        now = self.clock()
+        try:
+            active = int(health.get('active_torrents', health.get('active', 0)) or 0)
+            rate = float(health.get('rate_bps', health.get('rate', 0)) or 0)
+            seeds = int(health.get('seeds', 0) or 0)
+            peers = int(health.get('peers', 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        if active <= 0:
+            self._poor_since = 0.0
+            return False
+        poor = (rate < DEFAULT_POOR_RATE and
+                (seeds <= DEFAULT_POOR_SEEDS or peers <= DEFAULT_POOR_PEERS))
+        if not poor and rate <= 0 and seeds <= 0 and peers <= 0:
+            poor = True
+        if not poor:
+            self._poor_since = 0.0
+            return False
+        if now - self._connected_at < self.poor_dwell:
+            return False
+        if self._poor_since <= 0:
+            self._poor_since = now
+            return False
+        if now - self._poor_since < self.poor_grace:
+            return False
+        history = [entry for entry in self._switch_history
+                   if now - entry[0] <= self.switch_window]
+        self._switch_history = history
+        if now - self._switch_last < self.switch_cooldown:
+            return False
+        if len(history) >= self.max_switches:
+            return False
+        try:
+            discovery = self.refresh_gateways(force=True)
+        except Exception:
+            return False
+        target = self.profile.choose_location(discovery, current=self._location, avoid=(),
+                                              pinned='', now=self.profile._now())
+        if not target or norm_location(target) == norm_location(self._location):
+            self._poor_since = now
+            return False
+        self.profile.record_failure(self._location, self._gateway_host, 'poor torrent speed',
+                                    cooldown=self.switch_cooldown)
+        self._state = 'SWITCHING'
+        self._message = ('Slow torrent server %s (%.0f KiB/s, %d seeds, %d peers). Switching to %s; '
+                         'torrents paused and partial files kept.'
+                         % (self._location or 'unknown', rate / 1024.0, seeds, peers, target))
+        self._schedule_switch(target, reason='poor-server health')
+        return True
 
     def poll_status(self):
         if not self._active:
+            return self._status_dict()
+        if self._switch_inflight:
             return self._status_dict()
         if self._process is not None:
             try:
@@ -1240,20 +2344,62 @@ class RiseupIsolatedController:
                 with self._lock:
                     self._tunnel = tunnel
                     self._tunnel_ip = tunnel_ip
+            try:
+                host = self._client_for().current_gateway()
+            except Exception as exc:
+                return self._lost('Could not verify the connected RiseupVPN server (%s). Torrents paused while protection cannot be verified.' % str(exc)[:100])
+            if not host:
+                return self._lost('RiseupVPN did not report its connected gateway. Torrents paused while protection cannot be verified.')
+            gw = self.location_for_gateway(host, discovery=self._discovery)
+            if gw is None:
+                try:
+                    discovery = self.refresh_gateways(force=True)
+                    gw = self.location_for_gateway(host, discovery=discovery)
+                except Exception:
+                    gw = None
+            if gw is None:
+                return self._lost('The connected RiseupVPN gateway %s is not in the current gateway list. Torrents paused while protection cannot be verified.' % host[:100])
+            location = gw.get('location', '')
+            if is_excluded_location(location, gw.get('country_code', ''), self.profile.excluded()):
+                try:
+                    self._client_for().stop()
+                except Exception:
+                    pass
+                self.profile.record_failure(location, host, 'excluded gateway detected',
+                                            cooldown=self.switch_cooldown)
+                self._state = 'RECONNECTING'
+                self._message = ('RiseupVPN reported excluded location %s (%s). Aevora stopped it and is switching '
+                                 'to an allowed server; torrents stay paused and partial files are kept.'
+                                 % (location, host))
+                self._schedule_switch(None, reason='excluded gateway detected')
+                return self._status_dict()
+            changed = host != self._gateway_host or location != self._location
             self._state = 'PROTECTED'
             self._tunnel = tunnel
             self._tunnel_ip = tunnel_ip
-            self._message = ('RiseupVPN connected in an isolated namespace • kill switch active inside the '
-                             'namespace • VPN route via ' + tunnel + ' (' + tunnel_ip + ') • '
-                             'host route and firewall are unchanged')
+            self._location = location
+            self._gateway_host = host
+            self._gateway_ip = str(gw.get('ip') or '')
+            if changed:
+                self._connected_at = self.clock()
+                self._poor_since = 0.0
+                self.profile.record_success(location, host, gw.get('ip', ''))
+            self._message = self._protected_message(location, host, gw.get('ip', ''))
             self._last_status = {'state': status, 'api_port': self._api_port,
-                                 'relay_port': self._relay_port, 'namespace': 'aevora-riseup'}
+                                 'relay_port': self._relay_port, 'namespace': 'aevora-riseup',
+                                 'gateway': host, 'location': location}
             self._recover_delay = 5.0
             self._recover_error = ''
+            self._maybe_auto_switch()
             return self._status_dict()
         if status in ('starting', 'stopping'):
             return self._lost('RiseupVPN is reconnecting in the isolated namespace. Torrents paused; they resume only after the tunnel and worker are verified.')
         return self._lost('RiseupVPN disconnected inside the isolated namespace. Torrents paused; they resume only after protection is restored.')
+
+    def _maybe_auto_switch(self):
+        if not self._health or self._state != 'PROTECTED':
+            return False
+        return self.report_health(self._health)
 
     def disconnect(self, app_quit=False, auto_disconnect=True):
         was_active = bool(self._active)

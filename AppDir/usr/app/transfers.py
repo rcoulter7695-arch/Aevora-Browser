@@ -5,14 +5,16 @@ from PyQt6.QtCore import QTimer,QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QPushButton,QTreeWidget,
     QTreeWidgetItem,QInputDialog,QFileDialog,QMessageBox,QLabel,QWidget,QSpinBox,
-    QScrollArea,QGroupBox,QGridLayout,QFrame,QSizePolicy)
+    QScrollArea,QGroupBox,QGridLayout,QFrame,QSizePolicy,QHeaderView)
 
 from PyQt6.QtCore import QStorageInfo,QSettings,QStandardPaths,Qt,QPointF
 from PyQt6.QtWidgets import QComboBox,QLineEdit,QCheckBox,QDialogButtonBox,QMenu
-from vpn import VpnController, VpnPanel, FlowLayout, VpnError, WorkerSession, RemoteError
+from vpn import VpnController, VpnPanel, FlowLayout, VpnError, WorkerSession, RemoteError, RemoteHandle
 from tempfile import TemporaryDirectory
 from collections import deque
-import os, re, shutil, sys
+import os, re, shutil, sys, time
+from download_shield import (DownloadShield, SCANNING, CLEAN, THREAT, SUSPICIOUS,
+    UNAVAILABLE, TERMINAL, safe_filename, STATUSES)
 
 def format_speed(bytes_per_second):
     """Format a byte rate with one shared unit rule for tables and graphs."""
@@ -23,6 +25,136 @@ def format_speed(bytes_per_second):
     if rate>=1_000_000:
         return '%.2f MB/s' % (rate/1_000_000)
     return '%.1f KB/s' % (rate/1_000)
+
+TORRENT_DHT_ROUTERS = (
+    'dht.libtorrent.org:25401',
+    'router.bittorrent.com:6881',
+    'router.utorrent.com:6881',
+    'dht.transmissionbt.com:6881',
+)
+TORRENT_RECOVERY_STALL_SECONDS = 12.0
+TORRENT_RECOVERY_COOLDOWN_SECONDS = 30.0
+TORRENT_RECOVERY_ZERO_PEER_COOLDOWN_SECONDS = 2.0
+TORRENT_RECOVERY_ZERO_PEER_RETRY_SECONDS = 1.0
+TORRENT_RECOVERY_TRACKER_COOLDOWN_SECONDS = 30.0
+TORRENT_RECOVERY_SLOW_RATE = 128 * 1024
+TORRENT_RECOVERY_PROGRESS_STEP = 16 * 1024
+
+
+def _seconds(value):
+    if value is None:
+        return None
+    if hasattr(value, 'total_seconds'):
+        try:
+            return float(value.total_seconds())
+        except Exception:
+            return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def initial_dht_nudge(handle):
+    """Ask DHT for peers as soon as a torrent is added."""
+    try:
+        fn = getattr(handle, 'force_dht_announce', None)
+        if callable(fn):
+            fn()
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def new_recovery_state(now=None):
+    now = time.monotonic() if now is None else float(now)
+    return {'started': now, 'last_bytes': 0, 'last_progress': now,
+            'last_recover': now - TORRENT_RECOVERY_COOLDOWN_SECONDS,
+            'last_tracker_recover': now - TORRENT_RECOVERY_TRACKER_COOLDOWN_SECONDS,
+            'recoveries': 0, 'paused': False, 'last_actions': []}
+
+
+def recovery_due(status, state, now):
+    """True only for a slow or stalled active torrent after a grace period."""
+    if state is None:
+        return False
+    now = float(now)
+    if bool(getattr(status, 'paused', False)):
+        state['paused'] = True
+        state['last_progress'] = now
+        state['last_recover'] = min(state.get('last_recover', 0.0),
+                                   now - TORRENT_RECOVERY_COOLDOWN_SECONDS)
+        return False
+    if state.get('paused'):
+        state['paused'] = False
+        state['started'] = now
+        state['last_progress'] = now
+        state['last_bytes'] = int(getattr(status, 'total_wanted_done', 0) or 0)
+        return False
+    if bool(getattr(status, 'is_finished', False)) or bool(getattr(status, 'is_seeding', False)):
+        return False
+    done = int(getattr(status, 'total_wanted_done', 0) or 0)
+    total = int(getattr(status, 'total_wanted', 0) or 0)
+    if total > 0 and done >= total:
+        return False
+    if done >= state.get('last_bytes', 0) + TORRENT_RECOVERY_PROGRESS_STEP:
+        state['last_bytes'] = done
+        state['last_progress'] = now
+    quiet = now - state.get('last_progress', now)
+    rate = int(getattr(status, 'download_payload_rate', 0) or 0)
+    seeds = int(getattr(status, 'num_seeds', 0) or 0)
+    peers = int(getattr(status, 'num_peers', 0) or 0)
+    zero_peers = (peers + seeds) == 0 and rate == 0
+    cooldown = (TORRENT_RECOVERY_ZERO_PEER_COOLDOWN_SECONDS if zero_peers
+                else TORRENT_RECOVERY_COOLDOWN_SECONDS)
+    if now - state.get('last_recover', 0.0) < cooldown:
+        return False
+    elapsed = now - state.get('started', now)
+    if elapsed < TORRENT_RECOVERY_STALL_SECONDS:
+        # Fast path: no peers at all shortly after add/resume. The initial DHT
+        # announce can run before the routing table is ready; retry it.
+        return (elapsed >= TORRENT_RECOVERY_ZERO_PEER_RETRY_SECONDS
+                and quiet >= TORRENT_RECOVERY_ZERO_PEER_RETRY_SECONDS and zero_peers)
+    stalled = quiet >= TORRENT_RECOVERY_STALL_SECONDS
+    slow = (quiet >= 6.0 and rate < TORRENT_RECOVERY_SLOW_RATE
+            and seeds < 4 and peers < 8)
+    return stalled or slow
+
+
+def recover_torrent(handle, session, status, state, now):
+    """Nudge DHT and failed trackers without ignoring tracker intervals."""
+    actions = []
+    now = float(now)
+    try:
+        running = bool(session is not None and
+                       getattr(session, 'is_dht_running', lambda: False)())
+        fn = getattr(handle, 'force_dht_announce', None)
+        if running and callable(fn):
+            fn()
+            actions.append('dht')
+    except Exception:
+        pass
+    try:
+        announcing = bool(getattr(status, 'announcing_to_trackers', False))
+        interval = _seconds(getattr(status, 'announce_interval', None)) or 0.0
+        next_announce = _seconds(getattr(status, 'next_announce', None))
+        respects_interval = interval > 0 and next_announce is not None and next_announce > 1.0
+        fn = getattr(handle, 'force_reannounce', None)
+        last_tracker = state.get('last_tracker_recover', -1e18)
+        tracker_cool = now - last_tracker >= TORRENT_RECOVERY_TRACKER_COOLDOWN_SECONDS
+        if not announcing and not respects_interval and callable(fn) and tracker_cool:
+            # No ignore-min-interval flag: libtorrent still enforces tracker limits.
+            fn()
+            state['last_tracker_recover'] = now
+            actions.append('tracker')
+    except Exception:
+        pass
+    state['last_recover'] = now
+    state['recoveries'] = state.get('recoveries', 0) + 1
+    state['last_actions'] = actions
+    return actions
+
 
 def safe_delete_folder(folder):
     """Delete only an Aevora-created torrent subfolder, never a parent folder."""
@@ -245,6 +377,8 @@ def make_session(local=False,upnp=True,natpmp=True,lsd=False,ipv6=True,interface
               enable_outgoing_utp=bool(utp and not local),
               connections_limit=500,unchoke_slots_limit=20,
               file_pool_size=100,listen_queue_size=30)
+    if not local:
+        opts['dht_bootstrap_nodes']=','.join(TORRENT_DHT_ROUTERS)
     if local:
         opts['listen_interfaces']='127.0.0.1:0'
     elif interface:
@@ -310,12 +444,26 @@ class Transfers(QDialog):
         QHeaderView::section{background:#203441;color:#cfe6f2;padding:5px;border:none;border-right:1px solid #101d26}
         QGroupBox#vpnSection{color:#67e2c5;font:bold 13px sans-serif;border:1px solid #2a4657;border-radius:7px;margin-top:9px;padding-top:9px;background:#142832}
         QGroupBox#vpnSection::title{subcontrol-origin:margin;left:9px;padding:0 4px;background:#142832}
+        QGroupBox#shieldSection{color:#67e2c5;font:bold 13px sans-serif;border:1px solid #2a4657;border-radius:7px;margin-top:9px;padding-top:9px;background:#142832}
+        QGroupBox#shieldSection::title{subcontrol-origin:margin;left:9px;padding:0 4px;background:#142832}
         """)
         self.session=None
         self.session_kind=None
         self.app_adapter_ip=''
         self.jobs={}
         self.resume_sources={}
+        self.recovery_states={}
+        self.staged={}
+        self.active_web_scans={}
+        self.active_torrent_scans={}
+        self.scan_rows={}
+        self.key_records={}
+        self.pending_scan_keys=set()
+        self._last_signature_result=None
+        self.shield=DownloadShield(self)
+        self.shield.updated.connect(self._shield_updated)
+        self.shield.signature_status.connect(self._signature_status)
+        self.shield.install_status.connect(self._install_status)
         outer=QVBoxLayout(self)
         outer.setContentsMargins(0,0,0,0)
         self.scroll=QScrollArea(self)
@@ -346,6 +494,11 @@ class Transfers(QDialog):
         self.vpn_controller=VpnController(self,settings=self.settings)
         self._last_vpn_state='OFF'
         self._vpn_paused_ids=set()
+        self._failure_unprotected=False
+        self._fallback_resume_keys=set()
+        self._vpn_outage_handled=False
+        self._fallback_error=''
+        self._fallback_retry_at=0.0
         # Main Downloads shows a compact VPN status. Advanced VPN provider
         # settings live in their own scrollable dialog.
         self.vpn_box=QGroupBox('VPN protection')
@@ -389,6 +542,49 @@ class Transfers(QDialog):
         self.vpn.summary_changed.connect(self._update_vpn_summary)
 
         self.vpn.refresh()
+        self.shield_box=QGroupBox('Download Shield')
+        self.shield_box.setObjectName('shieldSection')
+        shield_box_layout=QVBoxLayout(self.shield_box)
+        shield_box_layout.setContentsMargins(10,10,10,10)
+        shield_box_layout.setSpacing(7)
+        self.shield_summary=QLabel('Download Shield: stages and scans downloads and completed torrents before they can open. Files and hashes stay on this device.')
+        self.shield_summary.setWordWrap(True)
+        self.shield_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.shield_summary.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
+        shield_box_layout.addWidget(self.shield_summary)
+        self.shield_status=QLabel('Scanner: checking…')
+        self.shield_status.setWordWrap(True)
+        self.shield_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        shield_box_layout.addWidget(self.shield_status)
+        shield_holder=QWidget()
+        shield_holder.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Minimum)
+        shield_row=FlowLayout(shield_holder,spacing=6)
+        self.shield_manager_button=QPushButton('Shield manager…')
+        self.shield_manager_button.setAutoDefault(False)
+        self.shield_manager_button.clicked.connect(self.open_shield_manager)
+        shield_row.addWidget(self.shield_manager_button)
+        self.shield_update_button=QPushButton('Update signatures')
+        self.shield_update_button.setAutoDefault(False)
+        self.shield_update_button.clicked.connect(self.update_signatures)
+        shield_row.addWidget(self.shield_update_button)
+        self.shield_install_button=QPushButton('Install ClamAV…')
+        self.shield_install_button.setAutoDefault(False)
+        self.shield_install_button.setToolTip('Install the system ClamAV package with administrator approval, then update signatures.')
+        self.shield_install_button.clicked.connect(self.install_clamav)
+        try:
+            self.shield_install_button.setVisible(bool(self.shield.clamav_install_info().get('supported')))
+        except Exception:
+            self.shield_install_button.setVisible(sys.platform.startswith('linux'))
+        shield_row.addWidget(self.shield_install_button)
+        self.shield_shared_button=QPushButton('Shared ClamAV service…')
+        self.shield_shared_button.setAutoDefault(False)
+        self.shield_shared_button.setToolTip('Start the system ClamAV daemon (clamd) with administrator approval so scans share '
+                                             'one in-memory database instead of loading about 1 GiB per scan.')
+        self.shield_shared_button.clicked.connect(self.enable_shared_clamav)
+        shield_row.addWidget(self.shield_shared_button)
+        shield_box_layout.addWidget(shield_holder)
+        layout.addWidget(self.shield_box)
+        self._refresh_shield_status()
         self.recall=QCheckBox('Remember partial torrent folders on this device')
         self.recall.setToolTip('Stores folder paths locally until completion. Uncheck to forget all paths. No magnet links are stored.')
         self.recall.setChecked(self.settings.value('partialRecall',False,type=bool))
@@ -458,9 +654,10 @@ class Transfers(QDialog):
         self.tree.setRootIsDecorated(False)
         self.tree.setMinimumHeight(170)
         self.tree.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
-        self.tree.setHeaderLabels(['Download','Status','Progress','Speed','Time left','Upload','Seeds / peers','Ratio','Health'])
+        self.tree.setHeaderLabels(['Download','Status','Progress','Speed','Time left','Upload','Seeds / peers','Ratio','Health','Shield'])
         self.tree.setColumnWidth(0,200)
         self.tree.setColumnWidth(1,120)
+        self.tree.setColumnWidth(9,150)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.context_menu)
         layout.addWidget(self.tree,1)
@@ -475,9 +672,41 @@ class Transfers(QDialog):
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.setInterval(500)
+        self.auto_signature_timer=QTimer(self)
+        self.auto_signature_timer.setSingleShot(True)
+        self.auto_signature_timer.timeout.connect(self.auto_update_signatures)
+        self.auto_signature_timer.start(30000)
 
     def _update_vpn_summary(self,text,color='#dce9f1'):
-        self.vpn_summary.setText(text)
+        if not text.startswith(' • Server:'):
+            self._last_vpn_short=text
+        if getattr(self,'_failure_unprotected',False):
+            state=getattr(self.vpn_controller,'state','')
+            if state=='ERROR':
+                display=('Unprotected — VPN protection failed; downloads continue without VPN '
+                         '(public IP exposed)')
+            else:
+                display=('Unprotected — VPN reconnecting; downloads continue without VPN protection '
+                         '(public IP exposed)')
+            self.vpn_summary.setText(display)
+            self.vpn_summary.setStyleSheet('QLabel{color:#ffb4a8;font-weight:700;font-size:13px;}')
+            return
+        display=text
+        backend_getter=getattr(self.vpn_controller,'backend',None)
+        backend=''
+        if callable(backend_getter):
+            try:backend=backend_getter()
+            except Exception:backend=''
+        if (self.vpn_controller.state=='PROTECTED' and backend=='riseup-app'):
+            st=getattr(self.vpn_controller,'status',{}) or {}
+            location=st.get('location') or ''
+            server=st.get('server') or st.get('gateway_host') or ''
+            ip=st.get('gateway_ip') or ''
+            if location or server:
+                detail=location or 'Unknown location'
+                if server:detail+=' ('+server+(', '+ip if ip else '')+')'
+                display=(getattr(self,'_last_vpn_short',text) or text)+' • Server: '+detail
+        self.vpn_summary.setText(display)
         self.vpn_summary.setStyleSheet('QLabel{color:%s;font-weight:700;font-size:13px;}' % color)
 
     def open_vpn_settings(self):
@@ -644,6 +873,11 @@ class Transfers(QDialog):
         if protected:
             if source is None:
                 raise VpnError('The original magnet link or .torrent file is needed for protected torrents.')
+            if getattr(self,'_failure_unprotected',False):
+                self._check_vpn()
+            if getattr(self,'_failure_unprotected',False):
+                raise VpnError('VPN protection is reconnecting. Continue mode is active for current '
+                               'downloads; wait for Protected status before starting another torrent.')
             backend=getattr(self.vpn_controller,'backend',None)
             backend=backend() if callable(backend) else 'wireguard'
             kind=self._session_kind()
@@ -804,23 +1038,67 @@ class Transfers(QDialog):
         self.remember_folder(p.save_path)
         return h
     def track(self,kind,h,name,folder,source=None):
-        row=QTreeWidgetItem(self.tree,[name,'Starting','—','—','—','—','—','—','—'])
+        row=QTreeWidgetItem(self.tree,[name,'Starting','—','—','—','—','—','—','—','—'])
         row.setToolTip(0,str(folder))
         self.tree.setCurrentItem(row)
         key=id(row)
         self.jobs[key]=(kind,h,row,folder)
+        if kind=='peer':initial_dht_nudge(h)
         if source is not None:self.resume_sources[key]=source
         self.timer.start()
+    def _guard_redirect_chain(self):
+        guard=getattr(self.parent(),'guard',None)
+        trail=getattr(guard,'recent_navigation',None)
+        if not trail:return []
+        now=time.monotonic()
+        try:
+            return [url for when,url in list(trail) if now-when<=15.0][-12:]
+        except Exception:
+            return []
     def download(self,r):
-        name=Path(r.suggestedFileName()).name or 'download'
+        raw_name=r.suggestedFileName()
+        name=safe_filename(raw_name) or 'download'
         dest=QFileDialog.getSaveFileName(self.parent(),'Save download',str(Path(r.downloadDirectory())/name))[0]
         if not dest:r.cancel();return
         path=Path(dest)
-        torrent=name.lower().endswith('.torrent') or r.mimeType().split(';')[0].strip().lower()=='application/x-bittorrent'
-        r.setDownloadDirectory(str(path.parent))
-        r.setDownloadFileName(path.name)
+        try:
+            raw_mime=r.mimeType()
+            mime=raw_mime if isinstance(raw_mime,str) else ''
+        except Exception:
+            mime=''
+        torrent=name.lower().endswith('.torrent') or mime.split(';')[0].strip().lower()=='application/x-bittorrent'
+        source_url=''
+        try:
+            raw_url=r.url()
+            if isinstance(raw_url,QUrl):source_url=raw_url.toString()
+            elif isinstance(raw_url,str):source_url=raw_url
+        except Exception:
+            source_url=''
+        warnings=[]
+        if self.shield.is_enabled():
+            check=self.shield.check_download_url(source_url,raw_name,mime,self._guard_redirect_chain())
+            if not check.get('allowed'):
+                QMessageBox.warning(self.parent(),'Download blocked',check.get('reason') or 'Download Shield blocked this download.')
+                r.cancel();return
+            warnings=check.get('warnings') or []
+            try:
+                stage_dir,stage_path=self.shield.stage_target(path)
+            except OSError as exc:
+                QMessageBox.warning(self.parent(),'Download Shield','Download Shield could not create a secure staging folder: '+str(exc)[:160])
+                r.cancel();return
+            r.setDownloadDirectory(str(stage_dir))
+            r.setDownloadFileName(stage_path.name)
+        else:
+            stage_dir=stage_path=None
+            r.setDownloadDirectory(str(path.parent))
+            r.setDownloadFileName(path.name)
         r.accept()
-        self.track('metadata' if torrent else 'web',r,path.name,path.parent)
+        kind='metadata' if torrent else 'web'
+        self.track(kind,r,path.name,path.parent)
+        key=id(self.tree.currentItem())
+        if stage_path is not None:
+            self.staged[key]={'dest':path,'stage':stage_path,'stage_dir':stage_dir,'warnings':warnings,
+                              'source_url':source_url,'raw_name':raw_name,'kind':kind}
         if torrent:self.panel()
         else:self.indicator()
     def indicator(self,result=None):
@@ -830,6 +1108,9 @@ class Transfers(QDialog):
         if not files:
             if result:
                 button.display({'Complete':'done','Canceled':'cancel'}.get(result,'error'),'Download '+result.lower())
+            return
+        if self.active_web_scans and result is None:
+            button.display('busy','Download Shield scanning '+str(len(self.active_web_scans))+' download'+('' if len(self.active_web_scans)==1 else 's'))
             return
         try:
             done=sum(max(0,h.receivedBytes()) for h in files)
@@ -848,11 +1129,17 @@ class Transfers(QDialog):
     def finish(self,key,status):
         kind,h,row,folder=self.jobs[key]
         if kind=='peer':
+            self.recovery_states.pop(id(h),None)
             if self.session is not None:self.session.remove_torrent(h)
             keyname='partialFolders/'+Path(folder).name[:23]
             if status in ('Complete','Canceled') and self.settings.value(keyname,'')==str(folder):
                 self.settings.remove(keyname)
             if status=='Complete':self.resume_sources.pop(key,None)
+        if kind in ('web','metadata') and status in ('Canceled','Stopped','Deleted'):
+            staged=self.staged.pop(key,None)
+            if staged:
+                try:shutil.rmtree(staged.get('stage_dir'),ignore_errors=True)
+                except Exception:pass
         row.setText(4,'—')
         self.jobs[key]=('done',None,row,folder)
         row.setText(1,status)
@@ -861,14 +1148,269 @@ class Transfers(QDialog):
         if status=='Complete':row.setText(2,'100%')
         if not any(j[0]=='peer' for j in self.jobs.values()):
             protected=self._protected_session()
+            was_fallback=self._failure_unprotected
             self.session=None
             self.session_kind=None
             self.app_adapter_ip=''
             self._vpn_paused_ids.clear()
-            if protected and self.vpn_controller.auto_disconnect():
+            if was_fallback:
+                self._failure_unprotected=False
+                self._fallback_resume_keys.clear()
+                self._vpn_outage_handled=False
+                self._fallback_error=''
+                if self.vpn_controller.auto_disconnect():
+                    self.vpn_controller.disconnect()
+            elif protected and self.vpn_controller.auto_disconnect():
                 self.vpn_controller.disconnect()
         if kind=='web':self.indicator(status)
-        if all(j[0]=='done' for j in self.jobs.values()):self.timer.stop()
+        if all(j[0]=='done' for j in self.jobs.values()) and not self.pending_scan_keys:self.timer.stop()
+    def _start_web_scan(self,key,h,row,folder,kind):
+        staged=self.staged.get(key)
+        if not staged or not staged['stage'].is_file():return False
+        source=staged.get('source_url','')
+        if len(source)>4096:source=source[:4096]
+        rid=self.shield.submit_web(staged['stage'],staged['dest'],staged.get('raw_name') or row.text(0),source,'',staged.get('warnings'),kind)
+        self.active_web_scans[key]=rid
+        self.key_records[key]=rid
+        self.scan_rows[rid]=row
+        self.pending_scan_keys.add(key)
+        row.setText(1,SCANNING)
+        row.setText(9,SCANNING)
+        row.setToolTip(9,'Download Shield is scanning the staged file')
+        self.timer.start()
+        self.indicator()
+        return True
+    def _start_torrent_scan(self,key,row,folder,name):
+        if key in self.active_torrent_scans:return self.active_torrent_scans[key]
+        rid=self.shield.submit_torrent(folder,name)
+        self.active_torrent_scans[key]=rid
+        self.key_records[key]=rid
+        self.scan_rows[rid]=row
+        self.pending_scan_keys.add(key)
+        row.setText(9,SCANNING)
+        row.setToolTip(9,'Download Shield is scanning completed torrent files')
+        self.timer.start()
+        return rid
+    def _update_row_shield(self,row,rec):
+        status=rec.get('status') or UNAVAILABLE
+        row.setText(9,status)
+        details=rec.get('reason') or ''
+        if rec.get('restored_to'):details+=' • Restored to '+rec['restored_to']
+        if rec.get('sha256'):details+=' • SHA-256 '+rec['sha256'][:16]+'…'
+        if rec.get('source_host'):details+=' • From '+rec['source_host']
+        if rec.get('scanner'):details+=' • '+rec['scanner']
+        row.setToolTip(9,details.strip(' •') or status)
+        try:
+            from PyQt6.QtGui import QColor
+            colors={CLEAN:'#67e2c5',THREAT:'#f06960',SUSPICIOUS:'#e6a439',UNAVAILABLE:'#e6a439',SCANNING:'#8ac7db'}
+            row.setForeground(9,QColor(colors.get(status,'#e6f3f8')))
+        except Exception:pass
+    def _shield_updated(self,rid):
+        try:rec=self.shield.record(rid)
+        except Exception:return
+        if not rec:return
+        row=self.scan_rows.get(rid)
+        if row is not None:
+            try:self._update_row_shield(row,rec)
+            except RuntimeError:pass
+        if rec.get('status') in TERMINAL:
+            key=next((k for k,r in list(self.key_records.items()) if r==rid),None)
+            if key is not None:
+                self.pending_scan_keys.discard(key)
+                if self.active_web_scans.get(key)==rid:self._finalize_web_scan(key,rid,rec)
+                elif self.active_torrent_scans.get(key)==rid:self._finalize_torrent_scan(key,rid,rec)
+            if all(j[0]=='done' for j in self.jobs.values()) and not self.pending_scan_keys:self.timer.stop()
+        elif rec.get('status')==SCANNING and row is not None:
+            try:row.setText(9,SCANNING)
+            except RuntimeError:pass
+        if getattr(self,'shield_dialog',None) is not None:
+            try:self.shield_dialog.refresh()
+            except RuntimeError:self.shield_dialog=None
+    def _finalize_web_scan(self,key,rid,rec):
+        self.active_web_scans.pop(key,None)
+        self.staged.pop(key,None)
+        if key not in self.jobs:return
+        kind,h,row,folder=self.jobs[key]
+        if rec.get('status')==CLEAN:
+            self.finish(key,'Complete')
+            self._update_row_shield(row,rec)
+            if rec.get('kind')=='metadata' and rec.get('final_path'):
+                QTimer.singleShot(0,lambda p=Path(rec['final_path']):self.offer(p))
+        else:
+            self.finish(key,rec.get('status') or UNAVAILABLE)
+            row.setToolTip(1,rec.get('reason') or rec.get('status') or '')
+            self._update_row_shield(row,rec)
+    def _finalize_torrent_scan(self,key,rid,rec):
+        self.active_torrent_scans.pop(key,None)
+        row=self.scan_rows.get(rid)
+        if row is not None:
+            self._update_row_shield(row,rec)
+            try:
+                if rec.get('status')==CLEAN:row.setToolTip(1,'Scan complete: No Threats Detected')
+                else:row.setToolTip(1,'Transfer complete. Download Shield: '+str(rec.get('status'))+' — '+(rec.get('reason') or '')[:180])
+            except RuntimeError:pass
+        self.indicator()
+    def open_shield_manager(self):
+        dlg=getattr(self,'shield_dialog',None)
+        if dlg is not None:
+            try:
+                dlg.refresh();dlg.show();dlg.raise_();dlg.activateWindow();return
+            except RuntimeError:self.shield_dialog=None
+        parent=self.parent() if isinstance(self.parent(),QDialog) or hasattr(self.parent(),'menuBar') else self
+        self.shield_dialog=ShieldManagerDialog(parent,self.shield,self)
+        self.shield_dialog.show()
+        self.shield_dialog.raise_()
+        self.shield_dialog.activateWindow()
+    def _refresh_shield_status(self):
+        try:
+            auto='automatic updates: on' if self.shield.auto_update_enabled() else 'automatic updates: off'
+            self.shield_status.setText('Scanner: '+self.shield.signature_summary()+' • '+auto)
+            shared=self.shield.shared_clamav_service_info()
+            self.shield_shared_button.setVisible(bool(shared.get('supported')))
+            if self.shield.shared_service_running():self.shield_shared_button.setEnabled(False)
+            elif shared.get('available'):self.shield_shared_button.setEnabled(True)
+            else:self.shield_shared_button.setEnabled(False)
+        except Exception:
+            try:self.shield_status.setText('Scanner: status unavailable')
+            except RuntimeError:pass
+    def _confirm_signature_admin_update(self):
+        if not self.shield.signature_update_needs_admin():return True
+        if not shutil.which('pkexec'):
+            QMessageBox.information(self,'Update malware signatures',
+                'The system ClamAV database needs administrator rights, but pkexec was not found.\n\n'
+                'Run "sudo freshclam" in a terminal or enable clamav-freshclam.service.')
+            return False
+        return QMessageBox.question(self,'Administrator approval for signature update',
+            'The ClamAV signature database is owned by the system and needs administrator approval to update.\n\n'
+            'Aevora will run only this fixed command:\n    pkexec freshclam --quiet\n\n'
+            'Your desktop will ask for administrator approval. Aevora never reads or stores a password. '+
+            'Continue?',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes
+    def update_signatures(self,*args):
+        elevate=self.shield.signature_update_needs_admin()
+        if elevate and not self._confirm_signature_admin_update():return False
+        if self.shield.update_signatures(manual=True,elevate=elevate):
+            self.shield_summary.setText('Download Shield: updating malware signatures in the background'+
+                (' with administrator approval…' if elevate else '…'))
+            self.shield_update_button.setEnabled(False)
+            return True
+        return False
+    def enable_shared_clamav(self,*args):
+        info=self.shield.shared_clamav_service_info()
+        if not info.get('supported'):
+            QMessageBox.information(self,'Shared ClamAV service',info.get('note') or 'Shared ClamAV service setup is not available.')
+            return False
+        if not info.get('available'):
+            QMessageBox.information(self,'Shared ClamAV service',info.get('note') or 'Shared ClamAV service is already running.')
+            return False
+        answer=QMessageBox.question(self,'Enable shared ClamAV service?',
+            'Start the system ClamAV daemon so all scans share one database in memory instead of loading about 1 GiB for each scan?\n\n'
+            +str(info.get('display') or '')+'\n\nYour desktop will ask for administrator approval. Aevora runs only this fixed systemctl command.',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return False
+        if self.shield.start_shared_clamav(manual=True):
+            self.shield_shared_button.setEnabled(False)
+            self.shield_summary.setText('Download Shield: starting the shared ClamAV service with administrator approval…')
+            return True
+        return False
+    def _signature_status(self,result):
+        self._last_signature_result=dict(result) if isinstance(result,dict) else {'message':str(result)}
+        try:self.shield_update_button.setEnabled(True)
+        except RuntimeError:pass
+        msg=(result or {}).get('message','') if isinstance(result,dict) else str(result)
+        try:
+            if msg:self.shield_summary.setText('Download Shield: '+msg)
+            info=self.shield.clamav_install_info()
+            self.shield_install_button.setVisible(bool(info.get('supported')))
+        except RuntimeError:pass
+        self._refresh_shield_status()
+    def install_clamav(self,*args):
+        info=self.shield.clamav_install_info()
+        if not info.get('supported'):
+            QMessageBox.information(self,'Install ClamAV',info.get('note') or 'ClamAV installation is not available on this system.')
+            return False
+        if not info.get('available'):
+            QMessageBox.information(self,'Install ClamAV',(info.get('note') or 'Administrator approval is needed.')+'\n\nRun this command in a terminal:\n'+str(info.get('display') or ''))
+            return False
+        answer=QMessageBox.question(self,'Install ClamAV?',
+            'Install ClamAV with your system package manager?\n\n'+str(info.get('display') or '')+'\n\nYour desktop will ask for administrator approval. Aevora runs only this fixed package command; a password is never read or stored by Aevora.',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return False
+        if self.shield.install_clamav(manual=True):
+            self.shield_install_button.setEnabled(False)
+            self.shield_summary.setText('Download Shield: installing ClamAV in the background with administrator approval…')
+            return True
+        return False
+    def _install_status(self,result):
+        try:self.shield_install_button.setEnabled(True)
+        except RuntimeError:pass
+        msg=(result or {}).get('message','') if isinstance(result,dict) else str(result)
+        try:
+            if msg:self.shield_summary.setText('Download Shield: '+msg)
+            info=self.shield.clamav_install_info()
+            self.shield_install_button.setVisible(bool(info.get('supported')))
+        except RuntimeError:pass
+        self._refresh_shield_status()
+        dlg=getattr(self,'shield_dialog',None)
+        if dlg is not None:
+            try:dlg.install_finished(result)
+            except RuntimeError:self.shield_dialog=None
+    def auto_update_signatures(self):
+        try:
+            if not self.shield.is_enabled() or not self.shield.auto_update_enabled():return
+            today=time.strftime('%Y-%m-%d')
+            if self.settings.value('shieldLastUpdateCheck','')==today:return
+            self.settings.setValue('shieldLastUpdateCheck',today)
+            self.settings.sync()
+            needs_admin=self.shield.signature_update_needs_admin()
+            if needs_admin:
+                interactive=False
+                try:
+                    from PyQt6.QtWidgets import QApplication
+                    interactive=(QApplication.platformName()!='offscreen' and self.window().isVisible())
+                except Exception:interactive=False
+                if interactive and shutil.which('pkexec') and self._confirm_signature_admin_update():
+                    self.shield.update_signatures(manual=True,elevate=True)
+                    self.shield_summary.setText('Download Shield: updating malware signatures in the background with administrator approval…')
+                    self.shield_update_button.setEnabled(False)
+                    return
+                # Background runs never elevate silently. Record the real status so
+                # Settings/Downloads show that administrator approval is needed.
+                self.shield.update_signatures(manual=False)
+                return
+            self.shield.update_signatures(manual=False)
+        except Exception:pass
+    def open_download(self,key):
+        rid=self.key_records.get(key)
+        if not rid:
+            QMessageBox.information(self,'Download Shield','No scan record exists for this item. Download it again to have it scanned.')
+            return False
+        return self.open_record(self.shield.record(rid))
+    def open_record(self,rec):
+        if not rec:return False
+        status=rec.get('status')
+        if status!=CLEAN:
+            QMessageBox.warning(self,'Download Shield','Opening is blocked while the scan status is: '+str(status)+'.\n\n'+(rec.get('reason') or '')+'\n\nUse Shield manager to rescan, restore or delete the file.')
+            self.open_shield_manager()
+            return False
+        if rec.get('kind') in ('web','metadata'):
+            p=Path(rec.get('final_path') or '')
+            if p.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+                return True
+            QMessageBox.information(self,'Download Shield','The scanned file is no longer at its saved location.')
+            return False
+        if rec.get('kind')=='torrent':
+            folder=Path(rec.get('folder') or rec.get('dest') or '')
+            if not folder.is_dir():
+                QMessageBox.information(self,'Download Shield','The torrent folder is no longer available.')
+                return False
+            files=[p for p in sorted(folder.rglob('*')) if p.is_file() and not p.is_symlink() and not any(part.startswith('.') for part in p.relative_to(folder).parts)]
+            target=files[0] if len(files)==1 else folder
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            return True
+        return False
     def context_menu(self,pos):
         item=self.tree.itemAt(pos)
         if item is None:return None
@@ -958,11 +1500,15 @@ class Transfers(QDialog):
         key=id(self.tree.currentItem())
         if key not in self.jobs:return
         kind,h,row,folder=self.jobs[key]
+        if a=='Open file':return self.open_download(key)
         if a=='Open folder':QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)));return
         if a=='Files…':self.select_files();return
         if a=='Delete':return self.delete_current(key)
         if a in ('Stop','Cancel'):
             if kind=='peer':return self._stop_torrent(key)
+            if key in self.active_web_scans:
+                QMessageBox.information(self,'Download Shield','Wait for the Download Shield scan to finish before closing this item.')
+                return
             if h:h.cancel()
             self.finish(key,'Canceled')
             return
@@ -979,21 +1525,246 @@ class Transfers(QDialog):
                 self.option_note.setText('VPN protection is not ready. Torrents stay paused until it is restored.')
                 return
             h.resume()
+    def _maybe_recover_torrent(self,handle,status):
+        """Local-session auto-recovery. Isolated workers recover themselves."""
+        if self.session is None or getattr(self.session,'remote',False) or isinstance(handle,RemoteHandle):
+            return []
+        now=time.monotonic()
+        state=self.recovery_states.get(id(handle))
+        if state is None:
+            state=new_recovery_state(now)
+            self.recovery_states[id(handle)]=state
+        if not recovery_due(status,state,now):
+            return []
+        return recover_torrent(handle,self.session,status,state,now)
+    def _failure_policy_continue(self):
+        getter=getattr(self.vpn_controller,'failure_mode',None)
+        if not callable(getter):
+            return False
+        try:
+            return getter()=='continue'
+        except Exception:
+            return False
+
+    def _uses_isolated_worker(self):
+        getter=getattr(self.vpn_controller,'uses_worker_session',None)
+        if callable(getter):
+            try:
+                return bool(getter())
+            except Exception:
+                return False
+        return bool(getattr(getattr(self.vpn_controller,'riseup',None),'isolated',False))
+
+    def _migrate_to_unprotected_fallback(self,state=''):
+        """Move active peer jobs to a host session after VPN loss with consent."""
+        if self._failure_unprotected or not self._uses_isolated_worker():
+            return False
+        jobs=[(key,kind,h,row,folder) for key,(kind,h,row,folder) in list(self.jobs.items())
+              if kind=='peer' and h is not None]
+        if not jobs:
+            return False
+        prepared=[]
+        for key,kind,h,row,folder in jobs:
+            source=self.resume_sources.get(key)
+            if source is None:
+                self._fallback_error='the original torrent source is unavailable'
+                return False
+            try:
+                p=parameters(source)
+                save_path=check_partial(p,folder)
+                paused=bool(h.status().paused) and id(h) not in self._vpn_paused_ids
+            except Exception as exc:
+                self._fallback_error=str(exc)[:140]
+                return False
+            prepared.append((key,h,row,folder,source,p,save_path,paused))
+        old_session=self.session
+        local=None
+        added=[]
+        try:
+            opts=self.session_options()
+            local=make_session(**opts)
+            for key,h,row,folder,source,p,save_path,paused in prepared:
+                p2=parameters(source)
+                p2.save_path=save_path
+                nh=local.add_torrent(p2)
+                nh.set_max_connections(100)
+                nh.set_max_uploads(4)
+                try:nh.pause()
+                except Exception:pass
+                added.append((key,nh,row,folder,paused))
+            local.apply_settings({'download_rate_limit':opts['download_limit']*1024,
+                                  'upload_rate_limit':opts['upload_limit']*1024})
+            # Remove the old handles without deleting files. The local handles are
+            # paused, so only one session can own each torrent at a time.
+            for key,h,row,folder,source,p,save_path,paused in prepared:
+                try:
+                    if not paused:h.pause()
+                except Exception:pass
+                try:
+                    old_session.remove_torrent(h)
+                except Exception:pass
+            active=set()
+            for key,nh,row,folder,paused in added:
+                self.jobs[key]=('peer',nh,row,folder)
+                if not paused:
+                    try:
+                        nh.resume()
+                        active.add(key)
+                    except Exception:pass
+            self.session=local
+            self.session_kind='unprotected'
+            self.app_adapter_ip=''
+            self._failure_unprotected=True
+            self._fallback_resume_keys=active
+            self._vpn_paused_ids.clear()
+            self._vpn_outage_handled=True
+            self._fallback_error=''
+            self._fallback_retry_at=0.0
+            self.option_note.setText('RECONNECTING / UNPROTECTED: VPN protection lost. Continue mode is active: torrents resumed WITHOUT VPN protection and your public IP is exposed. Partial files preserved. Protected mode restores automatically when the VPN reconnects.')
+            self._update_vpn_summary('Unprotected — VPN reconnecting; downloads continue without VPN protection (public IP exposed)','#ffb4a8')
+            return True
+        except Exception as exc:
+            if local is not None:
+                for key,nh,row,folder,paused in added:
+                    try:local.remove_torrent(nh)
+                    except Exception:pass
+            self._fallback_error=str(exc)[:140]
+            return False
+
+    def _restore_protected_from_fallback(self):
+        """Move fallback downloads back into the verified isolated worker."""
+        if not self._failure_unprotected:
+            return True
+        jobs=[(key,kind,h,row,folder) for key,(kind,h,row,folder) in list(self.jobs.items())
+              if kind=='peer' and h is not None]
+        local=self.session
+        if not jobs or local is None or self._session_kind()!='unprotected':
+            self._failure_unprotected=False
+            self._fallback_resume_keys.clear()
+            return True
+        prepared=[]
+        for key,kind,h,row,folder in jobs:
+            source=self.resume_sources.get(key)
+            if source is None:
+                return False
+            try:
+                p=parameters(source)
+                save_path=check_partial(p,folder)
+                paused=bool(h.status().paused)
+            except Exception:
+                return False
+            prepared.append((key,h,row,folder,source,p,save_path,paused))
+        for key,h,row,folder,source,p,save_path,paused in prepared:
+            try:h.pause()
+            except Exception:pass
+        try:
+            remote=self.vpn_controller.open_worker_session()
+        except Exception as exc:
+            for key,h,row,folder,source,p,save_path,paused in prepared:
+                if not paused:
+                    try:h.resume()
+                    except Exception:pass
+            self.option_note.setText('VPN reconnected, but the isolated torrent worker is not ready; downloads continue temporarily without VPN protection. Protected restore will retry automatically.')
+            return False
+        added=[]
+        try:
+            for key,h,row,folder,source,p,save_path,paused in prepared:
+                source_type='magnet' if isinstance(source,str) else 'torrent'
+                nh=remote.add_remote(source,source_type,save_path)
+                if paused:
+                    try:nh.pause()
+                    except Exception:pass
+                added.append((key,nh,row,folder,paused))
+            for key,h,row,folder,source,p,save_path,paused in prepared:
+                try:local.remove_torrent(h)
+                except Exception:pass
+            for key,nh,row,folder,paused in added:
+                self.jobs[key]=('peer',nh,row,folder)
+            opts=self.session_options()
+            remote.apply_settings({'download_rate_limit':opts['download_limit']*1024,
+                                   'upload_rate_limit':opts['upload_limit']*1024})
+            self.session=remote
+            self.session_kind='riseup-app'
+            self._failure_unprotected=False
+            self._fallback_resume_keys.clear()
+            self._vpn_paused_ids.clear()
+            self._vpn_outage_handled=True
+            self._fallback_error=''
+            st=getattr(self.vpn_controller,'status',{}) or {}
+            server=st.get('location') or st.get('server') or ''
+            self.option_note.setText('VPN protection restored'+((' on '+server) if server else '')+'. Torrents moved back to the isolated VPN kill-switched worker; partial files preserved.')
+            self._update_vpn_summary('Protected — VPN and kill switch active','#9ff0c0')
+            return True
+        except Exception as exc:
+            for key,nh,row,folder,paused in added:
+                try:remote.remove_torrent(nh)
+                except Exception:pass
+            for key,h,row,folder,source,p,save_path,paused in prepared:
+                if not paused:
+                    try:h.resume()
+                    except Exception:pass
+            self.option_note.setText('VPN reconnected, but moving torrents back to the protected worker failed (%s). Downloads continue temporarily without VPN protection and restore will retry.' % str(exc)[:140])
+            self._update_vpn_summary('Unprotected — VPN restored but protected restore is retrying (public IP exposed)','#ffb4a8')
+            return False
+
+    def _set_vpn_wait_note(self,state,kind):
+        if state=='SWITCHING':
+            self.option_note.setText('Switching RiseupVPN server inside the isolated namespace. Torrents paused; partial files are kept and they resume after the new tunnel and worker are verified.')
+        elif kind=='privado-app':
+            self.option_note.setText('PrivadoVPN protection is not ready. Torrents paused; they resume only after protection is restored.')
+        elif kind=='riseup-app':
+            text='RiseupVPN protection is not ready. Torrents paused; they resume only after protection is restored.'
+            if self._failure_policy_continue() and self._fallback_error:
+                text+=' Continue-without-VPN could not start: '+self._fallback_error
+            self.option_note.setText(text)
+        else:
+            self.option_note.setText('VPN protection is not ready. Torrents paused; they resume only after protection is restored.')
+
+    def _show_unprotected_fallback(self,state):
+        self._update_vpn_summary('Unprotected — VPN reconnecting; downloads continue without VPN protection (public IP exposed)','#ffb4a8')
+        if state=='ERROR':
+            self.option_note.setText('UNPROTECTED: VPN protection failed. Continue mode is active: downloads continue WITHOUT VPN protection and your public IP is exposed. Partial files preserved. Protected mode restores when VPN reconnects.')
+        else:
+            self.option_note.setText('RECONNECTING / UNPROTECTED: VPN protection lost. Continue mode is active: downloads continue WITHOUT VPN protection and your public IP is exposed. Partial files preserved. Protected mode restores automatically when the VPN reconnects.')
+
     def _check_vpn(self):
         self.vpn_controller.poll_status()
         state=self.vpn_controller.state
+        if self._failure_unprotected:
+            if state=='PROTECTED':
+                if self._restore_protected_from_fallback():
+                    self._last_vpn_state=state
+                    return
+            self._show_unprotected_fallback(state)
+            self._last_vpn_state=state
+            return
         protected=self._protected_session() or (self.session is not None and getattr(self.session,'remote',False))
         if protected:
             kind=self._session_kind()
-            if self._last_vpn_state=='PROTECTED' and state!='PROTECTED':
-                if state=='ERROR':
-                    for key,(k,h,row,folder) in list(self.jobs.items()):
-                        if k=='peer':
-                            self.finish(key,'Error')
-                            row.setToolTip(1,'VPN protection failed. Torrent stopped; partial files remain.')
-                    self.option_note.setText('VPN protection failed. Torrents stopped; partial files remain.')
-                    self.session=None; self.session_kind=None; self.app_adapter_ip=''
-                else:
+            if state=='ERROR':
+                for key,(k,h,row,folder) in list(self.jobs.items()):
+                    if k=='peer':
+                        self.finish(key,'Error')
+                        row.setToolTip(1,'VPN protection failed. Torrent stopped; partial files remain.')
+                self.option_note.setText('VPN protection failed. Torrents stopped; partial files remain.')
+                self.session=None; self.session_kind=None; self.app_adapter_ip=''
+                self._vpn_paused_ids.clear()
+                self._vpn_outage_handled=False
+                self._failure_unprotected=False
+                self._fallback_resume_keys.clear()
+            elif state!='PROTECTED':
+                first_outage=self._last_vpn_state=='PROTECTED' or not self._vpn_outage_handled
+                if first_outage:
+                    self._vpn_outage_handled=True
+                    self._fallback_error=''
+                    self._fallback_retry_at=0.0
+                if (self._failure_policy_continue() and
+                        time.monotonic()>=self._fallback_retry_at):
+                    if self._migrate_to_unprotected_fallback(state):
+                        self._last_vpn_state=state
+                        return
+                    self._fallback_retry_at=time.monotonic()+2.0
+                if first_outage:
                     for key,(k,h,row,folder) in list(self.jobs.items()):
                         if k!='peer':continue
                         try:
@@ -1001,29 +1772,39 @@ class Transfers(QDialog):
                                 h.pause()
                                 self._vpn_paused_ids.add(id(h))
                         except Exception:pass
-                    if kind=='privado-app':
-                        self.option_note.setText('PrivadoVPN protection is not ready. Torrents paused; they resume only after protection is restored.')
-                    elif kind=='riseup-app':
-                        self.option_note.setText('RiseupVPN protection is not ready. Torrents paused; they resume only after protection is restored.')
-                    else:
-                        self.option_note.setText('VPN protection is not ready. Torrents paused; they resume only after protection is restored.')
-            elif state=='PROTECTED' and self._last_vpn_state!='PROTECTED' and self._last_vpn_state in ('RECONNECTING','AUTH_FAILED','CONNECTING'):
+                self._set_vpn_wait_note(state,kind)
+            elif self._last_vpn_state!='PROTECTED' and self._last_vpn_state in ('RECONNECTING','AUTH_FAILED','CONNECTING','SWITCHING'):
                 for key,(k,h,row,folder) in list(self.jobs.items()):
                     if k=='peer' and id(h) in self._vpn_paused_ids:
                         try:h.resume()
                         except Exception:pass
                 self._vpn_paused_ids.clear()
-                self.option_note.setText('VPN protection restored. Torrents resumed.')
+                self._vpn_outage_handled=False
+                self._fallback_error=''
+                self._fallback_retry_at=0.0
+                st=getattr(self.vpn_controller,'status',{}) or {}
+                server=st.get('location') or st.get('server') or ''
+                self.option_note.setText('VPN protection restored'+((' on '+server) if server else '')+'. Torrents resumed; partial files preserved.')
+                self._update_vpn_summary('Protected — VPN and kill switch active','#9ff0c0')
+            elif state=='PROTECTED':
+                self._vpn_outage_handled=False
         self._last_vpn_state=state
     def refresh(self):
         self._check_vpn()
+        health={'active_torrents':0,'rate_bps':0,'seeds':0,'peers':0}
         for key,(kind,h,row,folder) in list(self.jobs.items()):
             if kind=='done':continue
+            if key in self.active_web_scans:continue
             try:
                 if kind=='peer':
                     s=h.status()
                     if s.errc.value():self.finish(key,'Error');row.setToolTip(1,s.errc.message());continue
-                    if s.is_seeding or s.is_finished:self.finish(key,'Complete');continue
+                    if s.is_seeding or s.is_finished:
+                        if key not in self.active_torrent_scans:
+                            self._start_torrent_scan(key,row,folder,s.name or row.text(0))
+                        self.finish(key,'Complete')
+                        continue
+                    self._maybe_recover_torrent(h,s)
                     if s.name:row.setText(0,s.name)
                     row.setText(1,'Paused' if s.paused else 'Downloading' if s.has_metadata else 'Finding peers')
                     row.setText(2,'%.1f%%'%(100*s.progress))
@@ -1038,11 +1819,19 @@ class Transfers(QDialog):
                     row.setText(7,'%.2f'%ratio)
                     row.setToolTip(7,'Downloaded %.1f MiB • Uploaded %.1f MiB'%(s.all_time_download/1048576,s.all_time_upload/1048576))
                     row.setText(8,'Good' if s.num_complete>=5 else 'OK' if s.num_complete>=1 else 'Limited' if s.num_peers>0 else 'Searching')
+                    if not s.paused:
+                        health['active_torrents']+=1
+                        health['rate_bps']+=max(0,int(getattr(s,'download_rate',0) or 0))
+                        health['seeds']+=max(0,int(getattr(s,'num_seeds',0) or 0))
+                        health['peers']+=max(0,int(getattr(s,'num_peers',0) or 0))
                 elif h.state()==h.DownloadState.DownloadInterrupted and h.isPaused():
                     row.setText(1,'Interrupted')
                     row.setToolTip(1,h.interruptReasonString())
                 elif h.isFinished():
                     ok=h.state()==h.DownloadState.DownloadCompleted
+                    staged=self.staged.get(key)
+                    if ok and self.shield.is_enabled() and staged and staged['stage'].is_file() and kind in ('web','metadata'):
+                        if self._start_web_scan(key,h,row,folder,kind):continue
                     self.finish(key,'Complete' if ok else 'Stopped')
                     if ok and kind=='metadata':
                         path=Path(folder)/h.downloadFileName()
@@ -1064,6 +1853,10 @@ class Transfers(QDialog):
                 s=handle.status()
                 self.graph.add(s.download_rate,s.upload_rate)
             except RuntimeError:pass
+        if (self._session_kind()=='riseup-app' and
+                getattr(getattr(self.vpn_controller,'riseup',None),'isolated',False)):
+            try:self.vpn_controller.riseup.report_health(health)
+            except Exception:pass
         self.indicator()
     def shutdown(self):
         kind=self._session_kind()
@@ -1096,3 +1889,266 @@ class Transfers(QDialog):
         self.vpn_controller.shutdown()
         self.vpn.shutdown()
         return True
+
+class ShieldManagerDialog(QDialog):
+    """Readable scan history, quarantine controls and signature updates."""
+    def __init__(self,parent,shield,owner=None):
+        super().__init__(parent)
+        self.shield=shield
+        self.owner=owner
+        self._last_result=None
+        self._last_install=None
+        self.setWindowTitle('Aevora • Download Shield')
+        self.setMinimumSize(700,440)
+        self.resize(1040,640)
+        self.setStyleSheet("""
+        QDialog{background:#101d26}
+        QLabel{color:#e6f3f8;font:13px sans-serif;font-weight:normal}
+        QCheckBox{color:#e6f3f8;font:13px sans-serif;spacing:6px;background:transparent;padding:2px}
+        QPushButton{background:#203441;color:#eff8ff;padding:7px 10px;border:1px solid transparent;border-radius:6px;font:13px sans-serif}
+        QPushButton:hover{background:#325565}
+        QPushButton:disabled{color:#8aa0ae;background:#182a35}
+        QTreeWidget,QTreeWidget::item{color:#eff8ff;background:#142832;alternate-background-color:#182e3b;font:13px sans-serif}
+        QHeaderView::section{background:#203441;color:#cfe6f2;padding:5px;border:none;border-right:1px solid #101d26}
+        """)
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(12,12,12,12)
+        layout.setSpacing(8)
+        self.scanner_label=QLabel('Scanner: checking…')
+        self.scanner_label.setWordWrap(True)
+        layout.addWidget(self.scanner_label)
+        self.result_label=QLabel('Files and hashes stay on this device. Nothing is uploaded.')
+        self.result_label.setWordWrap(True)
+        layout.addWidget(self.result_label)
+        self.quarantine_only=QCheckBox('Show quarantined items only')
+        self.quarantine_only.toggled.connect(lambda *_:self.refresh())
+        layout.addWidget(self.quarantine_only)
+        self.tree=QTreeWidget()
+        self.tree.setRootIsDecorated(False)
+        self.tree.setHeaderLabels(['File','Status','Details','Size','Date'])
+        self.tree.setColumnWidth(0,210)
+        self.tree.setColumnWidth(1,140)
+        self.tree.setColumnWidth(3,80)
+        self.tree.setColumnWidth(4,150)
+        header=self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
+        self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        layout.addWidget(self.tree,1)
+        buttons=QHBoxLayout()
+        def button(label,fn):
+            b=QPushButton(label)
+            b.setAutoDefault(False)
+            b.clicked.connect(fn)
+            buttons.addWidget(b)
+            return b
+        self.open_button=button('Open file',self.open_selected)
+        self.rescan_button=button('Rescan',self.rescan_selected)
+        self.restore_button=button('Restore…',self.restore_selected)
+        self.delete_button=button('Delete',self.delete_selected)
+        self.update_button=button('Update signatures',self.update_signatures)
+        self.install_button=button('Install ClamAV…',self.install_clamav)
+        self.shared_button=button('Shared ClamAV service…',self.enable_shared_clamav)
+        self.shared_button.setToolTip('Start the system ClamAV daemon with administrator approval to share one in-memory database.')
+        self.install_button.setToolTip('Install the system ClamAV package with administrator approval.')
+        buttons.addStretch(1)
+        close=button('Close',self.reject)
+        layout.addLayout(buttons)
+        shield.updated.connect(self._shield_updated)
+        shield.signature_status.connect(self.signature_finished)
+        shield.install_status.connect(self.install_finished)
+        self.refresh()
+
+    def _shield_updated(self,rid):
+        try:self.refresh()
+        except RuntimeError:pass
+
+    def refresh(self):
+        selected=None
+        current=self.tree.currentItem()
+        if current is not None:selected=current.data(0,Qt.ItemDataRole.UserRole)
+        self.tree.clear()
+        only_quarantine=self.quarantine_only.isChecked()
+        for rec in self.shield.records():
+            has_quarantine=bool(rec.get('quarantine_path') or rec.get('quarantined_files'))
+            if only_quarantine and not has_quarantine:continue
+            details=rec.get('reason') or ''
+            if rec.get('restored_to'):details+=' • Restored to '+rec['restored_to']
+            if rec.get('source_host'):details+=' • From '+rec['source_host']
+            if rec.get('sha256'):details+=' • SHA-256 '+rec['sha256'][:16]+'…'
+            if rec.get('findings'):details+=' • Detections: '+str(len(rec['findings']))
+            size=rec.get('size') or 0
+            if size>=1048576:size_text='%.1f MiB'%(size/1048576)
+            elif size>=1024:size_text='%.1f KiB'%(size/1024)
+            elif size:size_text=str(size)+' B'
+            else:size_text='—'
+            item=QTreeWidgetItem([rec.get('name','download'),rec.get('status',''),details.strip(' •'),size_text,
+                                  time.strftime('%Y-%m-%d %H:%M',time.localtime(rec.get('created') or time.time()))])
+            item.setData(0,Qt.ItemDataRole.UserRole,rec.get('id'))
+            item.setToolTip(2,details.strip(' •'))
+            try:
+                from PyQt6.QtGui import QColor
+                colors={CLEAN:'#67e2c5',THREAT:'#f06960',SUSPICIOUS:'#e6a439',UNAVAILABLE:'#e6a439',SCANNING:'#8ac7db'}
+                item.setForeground(1,QColor(colors.get(rec.get('status'),'#e6f3f8')))
+            except Exception:pass
+            self.tree.addTopLevelItem(item)
+            if selected and rec.get('id')==selected:self.tree.setCurrentItem(item)
+        try:
+            info=self.shield.signature_info()
+            self.scanner_label.setText('Scanner: '+self.shield.signature_summary()+
+                (' • automatic updates: on' if self.shield.auto_update_enabled() else ' • automatic updates: off'))
+            if info.get('update_running'):self.update_button.setEnabled(False)
+            elif self._last_result is None:self.update_button.setEnabled(True)
+            install=self.shield.clamav_install_info()
+            self.install_button.setVisible(bool(install.get('supported')))
+            if self.shield.install_running():self.install_button.setEnabled(False)
+            elif not self._last_install:self.install_button.setEnabled(True)
+            shared=self.shield.shared_clamav_service_info()
+            self.shared_button.setVisible(bool(shared.get('supported')))
+            if self.shield.shared_service_running():self.shared_button.setEnabled(False)
+            elif shared.get('available'):self.shared_button.setEnabled(True)
+            else:self.shared_button.setEnabled(False)
+        except Exception:
+            self.scanner_label.setText('Scanner: status unavailable')
+        counts=self.shield.summary()
+        quarantine_count=counts.get('quarantined',0)
+        if self._last_result is None:
+            self.result_label.setText('Files and hashes stay on this device. Nothing is uploaded. Quarantined items: '+str(quarantine_count))
+
+    def _selected_record(self):
+        item=self.tree.currentItem()
+        if item is None:
+            QMessageBox.information(self,'Download Shield','Select an item first.')
+            return None
+        rid=item.data(0,Qt.ItemDataRole.UserRole)
+        rec=self.shield.record(rid) if rid else None
+        if not rec:QMessageBox.information(self,'Download Shield','This item is no longer available.')
+        return rec
+
+    def open_selected(self):
+        rec=self._selected_record()
+        if not rec:return False
+        if rec.get('status')!=CLEAN:
+            QMessageBox.warning(self,'Download Shield','Opening is blocked while the scan status is: '+str(rec.get('status'))+'.\n\n'+(rec.get('reason') or '')+'\n\nUse Restore to save it explicitly, Rescan, or Delete it.')
+            return False
+        if self.owner is not None:
+            return self.owner.open_record(rec)
+        QMessageBox.information(self,'Download Shield','Open is available from the Downloads window.')
+        return False
+
+    def rescan_selected(self):
+        rec=self._selected_record()
+        if not rec:return False
+        self.shield.rescan(rec['id'])
+        self.refresh()
+        return True
+
+    def restore_selected(self):
+        rec=self._selected_record()
+        if not rec:return False
+        has_quarantine=bool(rec.get('quarantine_path') or rec.get('quarantined_files'))
+        if not has_quarantine:
+            QMessageBox.information(self,'Download Shield','Nothing to restore. Only files held in quarantine can be restored.')
+            return False
+        answer=QMessageBox.question(self,'Restore from quarantine?',
+            'Restoring saves this file outside quarantine without a clean scan.\n\nStatus: '+str(rec.get('status'))+'\n'+
+            (('Reason: '+rec.get('reason')+'\n\n') if rec.get('reason') else '')+
+            'Only continue if you trust the source and accept the risk.',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return False
+        path=self.shield.restore(rec['id'])
+        self.refresh()
+        if path:QMessageBox.information(self,'Restored','Saved to:\n'+path)
+        else:QMessageBox.warning(self,'Restore failed','The quarantined file could not be restored.')
+        return bool(path)
+
+    def delete_selected(self):
+        rec=self._selected_record()
+        if not rec:return False
+        has_quarantine=bool(rec.get('quarantine_path') or rec.get('quarantined_files'))
+        if has_quarantine:
+            answer=QMessageBox.question(self,'Delete quarantined files?',
+                'Delete the quarantined file(s) permanently? This cannot be undone.',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        else:
+            answer=QMessageBox.question(self,'Remove scan record?',
+                'Remove this scan record? Downloaded files are not deleted.',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return False
+        self.shield.delete(rec['id'])
+        self.refresh()
+        return True
+
+    def _confirm_admin_update(self):
+        if not self.shield.signature_update_needs_admin():return True
+        if not shutil.which('pkexec'):
+            QMessageBox.information(self,'Update malware signatures',
+                'The system ClamAV database needs administrator rights, but pkexec was not found.\n\n'
+                'Run "sudo freshclam" or enable clamav-freshclam.service.')
+            return False
+        return QMessageBox.question(self,'Administrator approval for signature update',
+            'The ClamAV signature database is owned by the system and needs administrator approval to update.\n\n'
+            'Aevora will run only: pkexec freshclam --quiet\n\nYour desktop will ask for administrator approval. Continue?',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes
+    def update_signatures(self):
+        elevate=self.shield.signature_update_needs_admin()
+        if elevate and not self._confirm_admin_update():return False
+        if self.shield.update_signatures(manual=True,elevate=elevate):
+            self.update_button.setEnabled(False)
+            self.scanner_label.setText('Scanner: updating malware signatures in the background'+
+                (' with administrator approval…' if elevate else '…'))
+            return True
+        return False
+    def enable_shared_clamav(self):
+        info=self.shield.shared_clamav_service_info()
+        if not info.get('supported'):
+            QMessageBox.information(self,'Shared ClamAV service',info.get('note') or 'Shared ClamAV service setup is not available.')
+            return False
+        if not info.get('available'):
+            QMessageBox.information(self,'Shared ClamAV service',info.get('note') or 'Shared ClamAV service is already running.')
+            return False
+        answer=QMessageBox.question(self,'Enable shared ClamAV service?',
+            'Start the system ClamAV daemon so all scans share one database in memory instead of loading about 1 GiB per scan?\n\n'
+            +str(info.get('display') or '')+'\n\nYour desktop will ask for administrator approval.',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return False
+        if self.shield.start_shared_clamav(manual=True):
+            self.shared_button.setEnabled(False)
+            self.scanner_label.setText('Scanner: starting the shared ClamAV service with administrator approval…')
+            return True
+        return False
+
+    def signature_finished(self,result):
+        self._last_result=result if isinstance(result,dict) else {'message':str(result)}
+        try:
+            self.result_label.setText(self._last_result.get('message') or 'Signature update finished')
+            self.update_button.setEnabled(True)
+            self.refresh()
+        except RuntimeError:pass
+
+    def install_clamav(self):
+        info=self.shield.clamav_install_info()
+        if not info.get('supported'):
+            QMessageBox.information(self,'Install ClamAV',info.get('note') or 'ClamAV installation is not available on this system.')
+            return False
+        if not info.get('available'):
+            QMessageBox.information(self,'Install ClamAV',(info.get('note') or 'Administrator approval is needed.')+'\n\nRun this command in a terminal:\n'+str(info.get('display') or ''))
+            return False
+        answer=QMessageBox.question(self,'Install ClamAV?',
+            'Install ClamAV with your system package manager?\n\n'+str(info.get('display') or '')+'\n\nYour desktop will ask for administrator approval. Aevora runs only this fixed package command; a password is never read or stored by Aevora.',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:return False
+        if self.shield.install_clamav(manual=True):
+            self.install_button.setEnabled(False)
+            self.scanner_label.setText('Scanner: installing ClamAV in the background with administrator approval…')
+            return True
+        return False
+
+    def install_finished(self,result):
+        self._last_install=result if isinstance(result,dict) else {'message':str(result)}
+        try:
+            self.result_label.setText(self._last_install.get('message') or 'ClamAV installation finished')
+            self.install_button.setEnabled(True)
+            self.refresh()
+        except RuntimeError:pass

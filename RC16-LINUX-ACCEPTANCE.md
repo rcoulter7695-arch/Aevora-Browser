@@ -1,0 +1,54 @@
+# Aevora 1.0.0 RC16 — Linux freeze and acceptance record
+
+Date: 2027-01-01
+Branch: `rc16`
+Status: Linux frozen for RC16; not published. RC15 remains the last public
+prerelease and RC16 was not released as stable.
+
+## Approved Linux artifact
+
+- Release file: `/home/randallc/Documents/v130/Aevora-1.0.0-rc16-x86_64.AppImage`
+- Approved SHA-256:
+  `d2043f01c64df3a6e30c6f0b8d5a5d99b69b8ff1e4be2d1a9c4400c068681087`
+- Preserved copy:
+  `.rc16-linux-approved-20270101/Aevora-1.0.0-rc16-x86_64.AppImage`
+  (byte-identical copy verified with `cmp` and `sha256sum`)
+- Preserved rollback AppImage:
+  `.rc16-rollback-203644/Aevora-1.0.0-rc16-x86_64.AppImage`
+  (`170bde25c23c5f4820ea8e57c3311d7a4c839a20ddc8cb42d86c8d42e3e239c4`)
+- The AppImage was not rebuilt, replaced or modified during Windows, Android
+  or release preparation work.
+
+## Acceptance results
+
+- Owner-reported latest Linux manual acceptance: **all 13 tests passed**
+  (2027-01-01).
+- Automated live VPN and failure-mode acceptance:
+  `.rc16-live/acceptance/failure-modes-live-100729/result.json` recorded
+  `passed: true`, **117 checks passed, 0 failures** (`SUMMARY passed=True
+  checks=117 failures=0`). It covered protected starting and downloading with
+  two torrents, default pause/reconnect with the kill switch, explicit
+  consented continue-without-VPN migration and restore to the isolated worker,
+  real unprotected download, automatic restore to protected mode, leak probes,
+  and host cleanup.
+- Full Python regression suite: 53 test scripts plus
+  `sync_sources.py --check` passed, 0 failures (`.rc16-live/logs/full-suite-final.out`).
+- Final Linux build and packaged offscreen self-test passed
+  (`.rc16-live/logs/build-linux-final.out`), ending with the approved SHA-256
+  above.
+- Source synchronization check passed: `desktop/`, `win/` and
+  `AppDir/usr/app/` copies match.
+
+## Source checkpoint
+
+- Local Git commit/tag: `rc16-linux-approved-20270101` (no push, no publish).
+- No Linux source changes were introduced after this freeze; later work is
+  restricted to Windows/Android/release metadata and platform documentation.
+
+## Limits preserved from the Linux test report
+
+- Native Windows runtime, Android device tests and physical printer/CUPS
+  tests were not part of the Linux acceptance.
+- Real signed-in remote YouTube ad inventory and an actual Linux reboot were
+  not part of the Linux acceptance; fixture, packaged and restart checks are
+  recorded in `RC16-TEST-REPORT.md`.

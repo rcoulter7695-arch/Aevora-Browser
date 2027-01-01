@@ -117,17 +117,70 @@ def resolve_v4(host):
     return out
 
 
-def fetch_gateways():
+CALIFORNIA_LOCATION_NAMES = frozenset((
+    'california', 'san francisco', 'los angeles', 'san jose', 'san diego',
+    'sacramento', 'fresno', 'oakland', 'long beach', 'bakersfield', 'anaheim',
+    'riverside', 'stockton', 'irvine', 'santa ana', 'santa barbara', 'berkeley',
+    'palo alto', 'mountain view', 'sunnyvale', 'pasadena', 'santa monica',
+    'san bernardino', 'santa clara', 'santa cruz', 'monterey', 'ventura',
+    'modesto', 'chico', 'redding', 'eureka', 'burbank', 'glendale', 'torrance',
+    'pomona', 'escondido', 'oceanside', 'hayward', 'fremont', 'vallejo',
+    'fairfield', 'salinas', 'lancaster', 'palmdale', 'concord', 'roseville',
+    'santa rosa', 'ontario', 'garden grove', 'fullerton', 'costa mesa',
+    'newport beach', 'laguna beach', 'malibu', 'beverly hills', 'san mateo',
+    'redwood city', 'menlo park', 'cupertino', 'walnut creek', 'san ramon',
+    'livermore', 'tracy', 'merced', 'madera', 'hanford', 'porterville',
+    'victorville', 'hesperia', 'apple valley', 'tustin', 'yorba linda',
+    'brea', 'la habra', 'westminster', 'fountain valley', 'huntington beach',
+    'seal beach', 'cerritos', 'lakewood', 'downey', 'norwalk', 'whittier',
+    'compton', 'carson', 'redondo beach', 'manhattan beach', 'hermosa beach',
+    'el segundo', 'inglewood', 'hawthorne', 'lawndale', 'gardena',
+))
+LOCATION_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .'_-]{0,63}$")
+
+
+def _norm_location(value):
+    return re.sub(r'\s+', ' ', str(value or '').strip().casefold().replace('_', ' ').replace('-', ' '))
+
+
+def _excluded_location(location, country_code, state, excluded_terms):
+    loc = _norm_location(location)
+    cc = _norm_location(country_code)
+    st = _norm_location(state)
+    if loc and loc in excluded_terms:
+        return True
+    if excluded_terms & {'california', 'us ca', 'us-california', 'ca california'}:
+        if loc in CALIFORNIA_LOCATION_NAMES or st in CALIFORNIA_LOCATION_NAMES:
+            return True
+    if cc and cc in excluded_terms:
+        return True
+    return False
+
+
+def fetch_gateways(excluded_locations=()):
     url = 'https://api.black.riseup.net/3/config/eip-service.json'
     req = urllib.request.Request(url, headers={'User-Agent': 'Aevora-RC16'})
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.loads(resp.read(2 * 1024 * 1024).decode('utf-8'))
+    excluded_terms = set()
+    for item in excluded_locations or ():
+        if isinstance(item, str):
+            key = _norm_location(item)
+            if key:
+                excluded_terms.add(key)
+    locations = data.get('locations') if isinstance(data.get('locations'), dict) else {}
     gw_ips, gw_ports = [], []
     for gw in data.get('gateways', []):
         ip = str(gw.get('ip_address') or '')
         try:
             ipaddress.IPv4Address(ip)
         except ValueError:
+            continue
+        location = str(gw.get('location') or '').strip()
+        meta = locations.get(location) if isinstance(locations.get(location), dict) else {}
+        country_code = gw.get('country_code') or meta.get('country_code') or ''
+        state = gw.get('state') or meta.get('state') or ''
+        if _excluded_location(location, country_code, state, excluded_terms):
             continue
         for tr in (gw.get('capabilities') or {}).get('transport', []):
             if tr.get('type') != 'openvpn':
@@ -142,7 +195,7 @@ def fetch_gateways():
                 if 1 <= p <= 65535 and p not in gw_ports:
                     gw_ports.append(p)
     if not gw_ips or not gw_ports:
-        raise RuntimeError('No RiseupVPN OpenVPN gateways were found in its API configuration.')
+        raise RuntimeError('No allowed RiseupVPN OpenVPN gateways remain after applying excluded locations; refusing to start without a kill-switched gateway allowlist.')
     return gw_ips, sorted(gw_ports)
 
 
@@ -367,6 +420,13 @@ class IsolatedRiseup:
         self.worker_python = args.worker_python
         self.worker_script = args.worker_script
         self.app_dir = args.app_dir
+        excluded = []
+        for label in (getattr(args, 'exclude_locations', None) or [])[:32]:
+            if isinstance(label, str) and LOCATION_LABEL_RE.fullmatch(label.strip()):
+                label = label.strip()
+                if label not in excluded:
+                    excluded.append(label)
+        self.excluded_locations = excluded
         self.helper = os.path.realpath(sys.argv[0])
         self.state = {}
         self.ns_fd = None
@@ -621,7 +681,7 @@ class IsolatedRiseup:
             for ip in ips:
                 if ip not in api_ips:
                     api_ips.append(ip)
-        gw_ips, gw_ports = fetch_gateways()
+        gw_ips, gw_ports = fetch_gateways(self.excluded_locations)
         dns_ip = detect_bootstrap_dns()
         host_gw, host_dev = default_route()
         old_forward = run([SYSCTL, '-n', 'net.ipv4.ip_forward']).stdout.strip()
@@ -639,6 +699,7 @@ class IsolatedRiseup:
             'host_dev': host_dev, 'host_gw': host_gw,
             'bootstrap_dns': dns_ip,
             'api_ips': api_ips, 'gw_ips': gw_ips, 'gw_ports': gw_ports,
+            'exclude_locations': self.excluded_locations,
             'relay_pid': None, 'vpn_pid': None, 'worker_pid': None,
             'tunnel_ip': None, 'dns_locked': False,
             'riseup_bin': riseup_bin,
@@ -1144,7 +1205,8 @@ def cleanup_from_state():
     args = argparse.Namespace(uid=state.get('uid', 0), gid=state.get('gid', 0),
                               api_port=state.get('api_port', 0), relay_port=state.get('relay_port', 0),
                               timeout=0, client_pid=0, client_start='', env_file='/dev/null',
-                              worker_python='', worker_script='', app_dir='')
+                              worker_python='', worker_script='', app_dir='',
+                              exclude_locations=state.get('exclude_locations', []))
     helper = IsolatedRiseup(args)
     helper.state = state
     result = helper.cleanup()
@@ -1165,6 +1227,7 @@ def main(argv=None):
         d.add_argument('--' + name, required=True)
     d.add_argument('--client-pid', type=int, required=True)
     d.add_argument('--timeout', type=int, default=43200)
+    d.add_argument('--exclude-location', action='append', default=[], dest='exclude_locations')
     e = sub.add_parser('enter')
     e.add_argument('uid', type=int)
     e.add_argument('gid', type=int)

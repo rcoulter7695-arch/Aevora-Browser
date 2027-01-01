@@ -24,6 +24,7 @@ SHARED = [
     'backup.py', 'credential_store.py', 'printing.py', 'vpn.py', 'privado_app.py',
     'riseup_app.py',
     'fill.js', 'youtube.js', 'consent.js', 'scriptlets.js', 'filters.txt', 'channel.txt', 'aegis.png',
+    'download_shield.py', 'malware_hashes.txt', 'download_blocklist.txt',
     'COPYRIGHT.txt', 'GPL.txt', 'LIBTORRENT-LICENSE.txt', 'NOTICE.txt',
 ]
 # The desktop self-test also runs from the AppImage tree.
