@@ -21,16 +21,23 @@ SHARED = [
     'importer.py', 'install_linux.py', 'launch.py', 'navigation.py',
     'nearby.py', 'pairing.py', 'passwords.py', 'player.py',
     'release_check.py', 'slim.py', 'transfers.py', 'update.py', 'vault.py',
-    'backup.py',
-    'fill.js', 'youtube.js', 'consent.js', 'filters.txt', 'channel.txt', 'aegis.png',
+    'backup.py', 'credential_store.py', 'printing.py', 'vpn.py', 'privado_app.py',
+    'riseup_app.py',
+    'fill.js', 'youtube.js', 'consent.js', 'scriptlets.js', 'filters.txt', 'channel.txt', 'aegis.png',
+    'download_shield.py', 'malware_hashes.txt', 'download_blocklist.txt',
     'COPYRIGHT.txt', 'GPL.txt', 'LIBTORRENT-LICENSE.txt', 'NOTICE.txt',
 ]
 # The desktop self-test also runs from the AppImage tree.
 APP_ONLY = ['test.py']
 # Shared web assets also used by the Android WebView build.
-ANDROID_ASSETS = ['consent.js']
+ANDROID_ASSETS = ['consent.js', 'youtube.js']
 # Linux-only launchers are not part of the Windows staging tree.
 WIN_ONLY_SKIP = {'install_linux.py', 'launch.py'}
+# VPN installer/helper files are staged with the Linux AppImage app tree.
+VPN_STAGE = ['aevora-vpn-helper.py', 'aevora-vpn-worker.py',
+             'install-aevora-vpn.sh', 'uninstall-aevora-vpn.sh',
+             'aevora-riseup-helper.py', 'install-aevora-riseup.sh',
+             'uninstall-aevora-riseup.sh']
 
 
 def plan():
@@ -43,6 +50,8 @@ def plan():
         if target == ROOT / 'AppDir' / 'usr' / 'app':
             for name in APP_ONLY:
                 changes.append((SOURCE / name, target / name))
+            for name in VPN_STAGE:
+                changes.append((ROOT / 'vpn' / name, target / 'vpn' / name))
     for name in ANDROID_ASSETS:
         changes.append((SOURCE / name, ROOT / 'assets' / name))
     return changes

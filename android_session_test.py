@@ -30,7 +30,7 @@ class AndroidSessionTest {
   }
  }
  static class Web {String url;Web(String u){url=u;}String getUrl(){return url;}}
- static class Passwords {void lock(){}}
+ static class Passwords {void lock(){} void pauseNow(){} static void onActivityPause(Object a){}}
  static class CookieManager {static CookieManager getInstance(){return new CookieManager();}void flush(){}}
  static class Timer {void removeCallbacks(Runnable r){}}
  static class Base {void onSaveInstanceState(Bundle b){}void onPause(){}}

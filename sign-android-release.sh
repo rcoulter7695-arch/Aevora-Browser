@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and sign the Aevora 1.0.0 RC15 production Android APK.
+# Build and sign the Aevora 1.0.0 RC16 production Android APK.
 # The keystore password is read from the local terminal. It is never written
 # to disk, logs, shell history or the repository.
 set -euo pipefail
@@ -9,7 +9,7 @@ cd "$ROOT"
 
 KEY="${AEVORA_KEY:-$HOME/.local/share/aevora-signing/android-release.p12}"
 EXPECTED_SHA256="7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d"
-APK="../v130/Aevora-1.0.0-rc15-Android.apk"
+APK="../v130/Aevora-1.0.0-rc16-Android.apk"
 
 fail(){ echo "Error: $*" >&2; exit 1; }
 
@@ -34,7 +34,7 @@ DIGEST="$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 dige
 
 BADGING="$(android-15/aapt dump badging "$APK")"
 printf '%s\n' "$BADGING" | head -8
-printf '%s\n' "$BADGING" | grep -q "^package: name='org.aevora.browser' versionCode='34' versionName='1.0.0-rc15'" || fail "Unexpected package, versionCode or versionName."
+printf '%s\n' "$BADGING" | grep -q "^package: name='org.aevora.browser' versionCode='35' versionName='1.0.0-rc16'" || fail "Unexpected package, versionCode or versionName."
 printf '%s\n' "$BADGING" | grep -q "^application-label:'Aevora'" || fail "Unexpected application label."
 if printf '%s\n' "$BADGING" | grep -q "^application-label-.*Testing\|^application-label-.*Preview"; then
     fail "Unexpected testing or preview label."

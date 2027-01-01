@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class Main extends Activity {
  Passwords passwords;
- void openPasswords(Uri source){if(passwords==null){passwords=new Passwords(this);passwords.start(source);}}
+ void openPasswords(Uri source){if(passwords==null)passwords=new Passwords(this);passwords.quickMode=0;passwords.start(source);}
  android.content.SharedPreferences store;
  static final String HOME="https://duckduckgo.com/";
  volatile boolean block=true;
@@ -132,6 +132,7 @@ public class Main extends Activity {
  }
  volatile boolean youtube=true;
  String filterScript="",consentScript="";
+ long lastPrintRequest;
  static boolean youtubeHost(String h){
    return "youtube.com".equals(h)||"www.youtube.com".equals(h)||"m.youtube.com".equals(h)||"music.youtube.com".equals(h)||"www.youtube-nocookie.com".equals(h)||"youtube-nocookie.com".equals(h);
  }
@@ -191,7 +192,8 @@ public class Main extends Activity {
  }
  @Override protected void onPause(){
    super.onPause();timer.removeCallbacks(loginCheck);
-   if(passwords!=null)passwords.lock();
+   if(passwords!=null)passwords.pauseNow();
+   Passwords.onActivityPause(this);
    if(web!=null && keepSites() && !clearing)CookieManager.getInstance().flush();
    if(web!=null && !clearing){
      if(store.getBoolean("restoreSession",false) && keepSites()){
@@ -249,7 +251,7 @@ public class Main extends Activity {
  void about(){
    new AlertDialog.Builder(this).setIcon(getApplicationInfo().icon)
      .setTitle("Aevora Browser")
-     .setMessage("A New Era of Privacy\nVersion 1.0.0-rc15\n\nCreated by Randall Coulter\n© 2026 Randall Coulter\n\nPowered by Android System WebView. Uses domain filters derived from EasyList and EasyPrivacy.\n\nAevora application source is licensed under GNU GPL v3.")
+     .setMessage("A New Era of Privacy\nVersion 1.0.0-rc16\n\nCreated by Randall Coulter\n© 2026 Randall Coulter\n\nPowered by Android System WebView. Uses domain filters derived from EasyList and EasyPrivacy.\n\nAevora application source is licensed under GNU GPL v3.")
      .setNegativeButton("Updates",(d,i)->{android.content.SharedPreferences p=getSharedPreferences("release",0);new AlertDialog.Builder(this).setTitle("Browser updates").setMultiChoiceItems(new String[]{"Check GitHub for updates on launch"},new boolean[]{p.getBoolean("auto",true)},(box,j,on)->p.edit().putBoolean("auto",on).apply()).setPositiveButton("Check now",(box,j)->Release.check(this,true)).setNegativeButton("Close",null).show();})
      .setPositiveButton("Close",null)
      .setNeutralButton("Copyright and licenses",(d,i)->licenses()).show();
@@ -489,7 +491,7 @@ public class Main extends Activity {
  boolean hidePrompt;
  void quick(boolean save){
    if(passwords!=null||shownSite.isEmpty()||!shownSite.equals(PasswordData.site(web.getUrl())))return;
-   passwords=new Passwords(this);
+   if(passwords==null)passwords=new Passwords(this);
    passwords.quickMode=save?2:1;
    passwords.start(null);
  }
@@ -512,6 +514,8 @@ public class Main extends Activity {
  };
  @Override protected void onResume(){
    super.onResume();
+   Passwords.onActivityResume(this);
+   if(passwords!=null)passwords.checkExpiry();
    timer.removeCallbacks(loginCheck);timer.postDelayed(loginCheck,900);
  }
 
@@ -603,6 +607,33 @@ public class Main extends Activity {
    if(web==w)selectTab(tabs.get(Math.max(0,tabs.indexOf(w)-1)));
    disposeTab(w);updateTabs();
  }
+ void printFilter(WebView w,String url){
+   if(w==null)return;
+   String js="(function(){try{if(window.top!==window||window.__aevoraPrintHook)return;window.__aevoraPrintHook=true;var old=window.print;window.print=function(){try{if(window.AevoraPrint&&window.AevoraPrint.request)window.AevoraPrint.request();}catch(e){try{old.apply(window,arguments);}catch(x){}}};}catch(e){}})()";
+   w.evaluateJavascript(js,null);
+ }
+ void requestPrint(){
+   if(isFinishing()||isDestroyed()||web==null)return;
+   long now=System.currentTimeMillis();
+   if(now-lastPrintRequest<1500)return;
+   lastPrintRequest=now;
+   printPage();
+ }
+ void printPage(){
+   if(isFinishing()||isDestroyed()||web==null)return;
+   String title=web.getTitle();
+   if(title==null||title.trim().isEmpty())title="Aevora page";
+   title=title.trim();
+   if(title.length()>80)title=title.substring(0,80);
+   try{
+     android.print.PrintManager pm=(android.print.PrintManager)getSystemService(PRINT_SERVICE);
+     if(pm==null){Toast.makeText(this,"Printing is unavailable on this device",0).show();return;}
+     android.print.PrintDocumentAdapter adapter=web.createPrintDocumentAdapter(title);
+     pm.print(title,adapter,null);
+   }catch(Exception error){
+     Toast.makeText(this,"Could not start printing",1).show();
+   }
+ }
  void configureStorage(WebView view,String url){
    boolean allow=storageAllowed(url);
    view.getSettings().setDomStorageEnabled(allow);
@@ -626,6 +657,9 @@ public class Main extends Activity {
    prefs.setCacheMode(WebSettings.LOAD_NO_CACHE);
    prefs.setGeolocationEnabled(false);
    prefs.setSaveFormData(false);
+   tab.addJavascriptInterface(new Object(){
+     @JavascriptInterface public void request(){ runOnUiThread(Main.this::requestPrint); }
+   },"AevoraPrint");
    tab.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
    bar.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
    bar.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -662,8 +696,8 @@ public class Main extends Activity {
    CookieManager.getInstance().setAcceptThirdPartyCookies(tab,false);
    tab.setWebViewClient(new WebViewClient(){
      volatile String owner="",rootSite="";
-     public void onPageCommitVisible(WebView w,String url){videoFilter(w,url);consentFilter(w,url);}
-     public void onPageFinished(WebView w,String url){videoFilter(w,url);consentFilter(w,url);}
+     public void onPageCommitVisible(WebView w,String url){videoFilter(w,url);consentFilter(w,url);printFilter(w,url);}
+     public void onPageFinished(WebView w,String url){videoFilter(w,url);consentFilter(w,url);printFilter(w,url);}
      public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest req){return !safe(req.getUrl());}
      public void onPageStarted(WebView w,String url,android.graphics.Bitmap icon){
        if(!tabs.contains(w))return;
@@ -971,7 +1005,7 @@ public class Main extends Activity {
    root.addView(bottom);bottom.setGravity(Gravity.CENTER_VERTICAL);
    count=new TextView(this);
    ui.bottom(bottom,v->new AlertDialog.Builder(this).setTitle("Aevora")
-     .setItems(new String[]{"Sign in with Google…","Trusted site • remember login","New tab","Tabs","Bookmarks","Settings","Privacy and site data","About Aevora","Local sync","Server account and sync","Open in NewPipe","Passwords","Find on page","Saved Shield rules","Quick access","Save bookmark","Forward","Back","Open site in another browser"},(dlg,index)->{
+     .setItems(new String[]{"Sign in with Google…","Trusted site • remember login","New tab","Tabs","Bookmarks","Settings","Privacy and site data","About Aevora","Local sync","Server account and sync","Open in NewPipe","Passwords","Find on page","Saved Shield rules","Quick access","Save bookmark","Forward","Back","Open site in another browser","Print"},(dlg,index)->{
        if(index==0){googleLogin();return;}if(index==1){savedSite();return;}index-=2;
        if(index==13){saveLink(web.getUrl(),web.getTitle());return;}
        if(index==14){if(web.canGoForward())web.goForward();return;}
@@ -988,6 +1022,7 @@ public class Main extends Activity {
        else if(index==8)openFind();
        else if(index==9)savedRules();
        else if(index==10)quickAccess();
+       else if(index==15)printPage();
        else if(index==2) new AlertDialog.Builder(this).setTitle("Privacy and site data")
     .setMessage("Up to 12 tabs • HTTPS only. Android may keep the current HTTPS address with this task for recovery. Standard remembers logins. Strict clears cookies at launch and disables DOM storage. Custom controls are in Settings. Use Clear site data before leaving. Some site data may remain on disk. Uses domain rules derived from EasyList and EasyPrivacy (easylist.to), CC BY-SA 3.0, creativecommons.org/licenses/by-sa/3.0/. Filter updates require a new build.")
      .setNegativeButton("Close",null).setPositiveButton("Settings",(d,n)->settings())

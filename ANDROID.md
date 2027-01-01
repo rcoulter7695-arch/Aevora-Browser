@@ -1,3 +1,93 @@
+# RC16 testing
+
+Final RC16 Android build: 2027-01-01. The production-signed APK is
+`../v130/Aevora-1.0.0-rc16-Android.apk`. Owner-reported manual device
+acceptance passed **11/11**. Android-to-Linux Wi-Fi sync passed after a manual
+firewalld adjustment.
+
+- Manifest: package `org.aevora.browser`, versionCode `35`, versionName
+  `1.0.0-rc16`, label `Aevora`, minSdk 28, target/compileSdk 35. The production
+  manifest has no debugging flag and no testing label. `AndroidManifest-testing.xml`
+  remains the separate test manifest.
+- Signed release APK: `../v130/Aevora-1.0.0-rc16-Android.apk` (1,168,366 bytes,
+  SHA-256 `6c620e5dcb6dc6bfc6f30c0d1aabbd50d3cf7ba7abd4a09b9cf9d6ce4096ae7e`),
+  with `../v130/Aevora-1.0.0-rc16-Android.apk.idsig` (SHA-256
+  `f2b8978290c0b3b14a559eef95231144740f0e5345e500166cda13b84ec1a60c`).
+- Signature verification (`android-15/apksigner verify --verbose --print-certs`):
+  APK Signature Scheme v3 verified; signer DN `CN=Randall Coulter, O=Aevora
+  Browser`; certificate SHA-256
+  `7bb5e99047346d2a436c0bd12b8bc8a798283981a73540bbc20441a7de22035d`. This is
+  the same certificate as `../v130/Aevora-1.0.0-rc15-Android.apk`, so the
+  production signing identity matches RC15.
+- Unsigned aligned build kept for build checks only:
+  `.rc16-live/Android-1.0.0-rc16-unsigned-aligned.apk` (SHA-256
+  `0394048b31b0f0783e6eb5cbe0c17843559ea0786d68e7a51bb9aee3775a9355`). It is
+  not a release artifact and must not be published.
+- Build checks: `javac`, `d8`, `aapt2 link` and `zipalign` all returned 0.
+  Badging verified the package, versionCode 35, versionName `1.0.0-rc16`, label
+  `Aevora` and launchable activity. APK assets `youtube.js` and `consent.js`
+  match `desktop/youtube.js` and `desktop/consent.js` byte-for-byte.
+- Upgrade compatibility: same application ID `org.aevora.browser` and
+  versionCode 35 (RC15 was 34), signed with the original production
+  certificate. The owner reported that Android manual acceptance passed 11/11.
+
+## Verification performed
+
+- Android JVM tests passed: `AiSitesTest`, `LoginTest`, `PasswordDataTest`,
+  `QuickTest`, `ResumeTest`, `ShelfTest`, `TrackerTest`, `VideoLinkTest`
+  (RC=0 with `java -ea`). They cover site roots, sign-in origin boundaries,
+  Java crypto and v2 vault/import, Quick access, recovery state, Shelf behavior,
+  tracker blocking and video link cleanup.
+- `ReleaseTest.java` was not runnable with the local tree because it
+  needs local signed update fixtures (`aegis.feed`, `expired`) and a public key
+  in `desktop/channel.txt`; it failed on the missing key fixture. This is a
+  fixture prerequisite, not a production Android test failure.
+- Fixture tests passed: `android_session_test.py` (session/private behavior),
+  `tab-test.py` (tab lifecycle, extraction narrowed to tab methods because the
+  new print methods need the real Android SDK), `node video-test.cjs`
+  (YouTube filter fixtures) and `mobile_filter_test.py` (offline WebEngine
+  mobile filter fixture).
+- Homepage/session behavior is implemented and exercised by source/fixture
+  tests: saved homepage loads at launch, invalid/HTTP values fall back to
+  DuckDuckGo, Home loads the saved homepage, and `startupHomeRC14`/
+  `migrateStartupHome` migration exists. Strict/private sessions do not save
+  or restore session pages.
+- YouTube blocking uses the packaged `assets/youtube.js` (matches desktop
+  source) and `youtube_test.py`/`video-test.cjs` fixtures passed. The owner
+  reported Android manual acceptance passed 11/11.
+- Background/lifecycle: `Main.onPause()` hooks and the session test passed;
+  tab lifecycle passed.
+- Printing: `Main.java` compiles with Android `PrintManager`,
+  `createPrintDocumentAdapter` and top-frame `window.print()` filtering
+  (`printFilter`/`requestPrint`/`printPage`).
+- Security features: HTTPS-only navigation, certificate validation, Safe
+  Browsing, tracker/ad filtering, per-site controls and password vault code
+  compile and pass JVM/source fixture checks.
+- Manual acceptance (owner-reported): Android passed 11/11 checks on
+  2027-01-01. Per-check logs are not stored in this repository.
+
+## Android-to-Linux Wi-Fi sync
+
+- Owner-reported Android-to-Linux Wi-Fi sync passed on 2027-01-01 after a
+  manual firewalld adjustment on the Linux host (TCP 46318; see
+  `LOCAL-SYNC.md`). Improved automatic local sync firewall configuration is a
+  future roadmap item.
+
+## Android unsupported desktop features
+
+- No torrent client, magnet handling, torrent VPN protection, PrivadoVPN or
+  RiseupVPN torrent control (no torrent engine on Android; external-app
+  detection/links are helper-only where present).
+- No Download Shield local scanning, quarantine or signature updates; Android
+  has no supported local scanner API in this release. Rely on Play Protect or
+  another security app; see `DOWNLOAD-SHIELD.md`.
+- No desktop-style print preview/Save-as-PDF dialog; Android uses the native
+  Android print framework.
+- No desktop OS keyring/DPAPI vault pepper; Android uses Android Keystore.
+- No desktop toolbar canvas rules, desktop-only extended/pinned toolbar, or
+  desktop profile/pairing features not already present in the Android UI.
+- No desktop VPN helper installation or Linux namespaces.
+
 # RC15 testing
 
 RC15 adds CAPTCHA and Cloudflare verification compatibility on Android:

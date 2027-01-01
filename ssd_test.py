@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory() as td:
     prefs=QSettings(str(root/'settings.ini'),QSettings.Format.IniFormat)
     for source in (meta,link):
         w=Transfers(None)
+        # RC16: normal torrents require explicit Unprotected mode; these low-level fixtures opt out.
+        w.vpn_controller.protected_mode=lambda:False
         w.session=make_session(True)
         picker=FolderPicker(w,settings=prefs)
         if source==meta:

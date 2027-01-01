@@ -1,7 +1,7 @@
 """Run the actual Main tab lifecycle methods against JVM test doubles."""
 import pathlib,tempfile,subprocess
 s=pathlib.Path('Main.java').read_text()
-methods=s[s.index(' void selectTab('):s.index(' void configureStorage(')]
+methods=s[s.index(' void selectTab('):s.index(' void printFilter(')]
 code="""import java.util.*;
 class TabTest {
  static class View {static int GONE=8,VISIBLE=0;void setVisibility(int n){}void clearFocus(){}}

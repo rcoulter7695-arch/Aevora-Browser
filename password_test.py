@@ -1,5 +1,6 @@
 from aegis import *
 from passwords import *
+import passwords as pwmod
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from tempfile import TemporaryDirectory
@@ -47,7 +48,7 @@ def fill():
  click(d,'Unlock')
  d.findChild(QListWidget).setCurrentRow(0)
  click(d,'Fill')
-QTimer.singleShot(100,fill);w.passwords()
+pwmod.lock_all();QTimer.singleShot(100,fill);w.passwords()
 result=[]
 QTest.qWait(300)
 v.page().runJavaScript("document.querySelector('input[type=password]').value.length",result.append)
@@ -73,8 +74,8 @@ def import_test():
  click(d,'Import passwords from browser CSV…')
  assert d.findChild(QListWidget).count()==2
  click(d,'Lock')
-QTimer.singleShot(100,import_test);w.passwords()
-QTimer.singleShot(100,import_test);w.passwords()
+pwmod.lock_all();QTimer.singleShot(100,import_test);w.passwords()
+pwmod.lock_all();QTimer.singleShot(100,import_test);w.passwords()
 print('UI import and duplicate checks passed')
 def fixture(html):
  v.setHtml(html,QUrl('https://login.invalid/login'))
@@ -89,8 +90,10 @@ def quicklogin():
  d.findChildren(QLineEdit)[0].setText(pw)
  click(d,'Unlock')
 fixture('<form method=post><input type=email value="someone@example.org"><input type=password value="demo-password"></form>')
+pwmod.lock_all()
 w.activateWindow();QTest.qWait(100);w.probe_login();QTest.qWait(200);assert w.prompt.isVisible();QTimer.singleShot(100,quicklogin);click(w.prompt,'Save login…')
 fixture('<form method=post><input type=email><input type=password></form>')
+pwmod.lock_all()
 w.activateWindow();QTest.qWait(100);w.probe_login();QTest.qWait(200);assert w.prompt.isVisible();QTimer.singleShot(100,quicklogin);click(w.prompt,'Autofill')
 assert js("document.querySelector('input[type=password]').value==='demo-password'")
 script='('+Path('AppDir/usr/app/fill.js').read_text()+')("https://login.invalid","someone@example.org","changed")'
@@ -125,11 +128,12 @@ def enable():
  d=app.activeModalWidget()
  d.findChild(QCheckBox).setChecked(True)
  quicklogin()
-QTimer.singleShot(100,enable);manage(w,'fill')
+pwmod.lock_all();QTimer.singleShot(100,enable);manage(w,'fill')
 QTest.qWait(300)
 assert js("document.querySelector('input[type=password]').value==='demo-password'")
 assert protected and not dev._session
 fixture('<form><input type=email><input type=password></form>')
+pwmod.lock_all()
 manage(w,'fill')
 QTest.qWait(300)
 assert js("document.querySelector('input[type=password]').value==='demo-password'")
@@ -137,7 +141,7 @@ def forget_test():
  d=app.activeModalWidget()
  click(d,'Forget this device')
  d.reject()
-QTimer.singleShot(100,forget_test);manage(w)
+pwmod.lock_all();QTimer.singleShot(100,forget_test);manage(w)
 if os.name=='nt':
     # DPAPI has no central store to clear; forgetting removes the file.
     assert not (Path(temp.name)/'data'/'autofill-v1.bin').exists()
